@@ -3,6 +3,8 @@
     "defaultMode": "plan"
   },
   "model": "opus",
+  "autoMemoryEnabled": false,
+  "autoDreamEnabled": false,
   "hooks": {
     "PostToolUse": [
       {
