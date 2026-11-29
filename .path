@@ -113,3 +113,7 @@ export PATH=$BUN_INSTALL/bin:$PATH
 
 # npm
 export PATH=$HOME/.npm-global/bin:$PATH
+
+# n (node version manager)
+export N_PREFIX="${HOME}/n"
+export PATH="${N_PREFIX}/bin:${PATH}"
