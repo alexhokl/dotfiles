@@ -459,7 +459,6 @@ install_wmapps() {
 	sudo apt install -y \
 		bluez \
 		bluez-firmware \
-		feh \
 		google-chrome-stable \
 		i3 \
 		i3lock \

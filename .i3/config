@@ -232,10 +232,6 @@ bar {
 }
 
 # auto run commands
-# set background
-# use the same background as slim (login manager)
-# this file is an alias to something in /home/jessie/Pictures
-exec --no-startup-id feh --bg-fill ${HOME}/Pictures/i3-wall-paper.jpg
 
 # Sway backgroud
 # output "*" background ${HOME}/Pictures/i3-wall-paper.jpg fill
