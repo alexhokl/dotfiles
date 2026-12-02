@@ -30,7 +30,7 @@
 
 ## address of the sync server
 # sync_address = "https://api.atuin.sh"
-sync_address = "https://atuin.alexho.dev"
+sync_address = "https://atuin.husky-bee.ts.net"
 
 ## how often to sync history. note that this is only triggered when a command
 ## is ran, so sync intervals may well be longer
@@ -134,6 +134,7 @@ history_filter = ["^export .*TOKEN=.*"]
 ## Defaults to true. If enabled, upon hitting enter Atuin will immediately execute the command. Press tab to return to the shell and edit.
 # This applies for new installs. Old installs will keep the old behaviour unless configured otherwise.
 enter_accept = true
+search_mode = "daemon-fuzzy"
 
 ## Defaults to "emacs".  This specifies the keymap on the startup of `atuin
 ## search`.  If this is set to "auto", the startup keymap mode in the Atuin
@@ -212,8 +213,8 @@ records = true
 
 [daemon]
 ## Enables using the daemon to sync. Requires the daemon to be running in the background. Start it with `atuin daemon`
-enabled = false
-autostart = false
+enabled = true
+autostart = true
 
 ## How often the daemon should sync in seconds
 # sync_frequency = 300
@@ -230,3 +231,6 @@ autostart = false
 
 ## The port that should be used for TCP on non unix systems
 # tcp_port = 8889
+
+[threads]
+enabled = true
