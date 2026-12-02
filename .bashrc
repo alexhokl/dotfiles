@@ -226,6 +226,13 @@ complete -F __start_kubectl kub
 
 if hash atuin 2>/dev/null; then
 	eval "$(atuin init bash --disable-up-arrow)"
+	# atuin init no longer loads legacy dotfiles vars (atuinsh/atuin#4193)
+	# values are printed unquoted, so export each one literally instead of eval
+	while IFS= read -r line; do
+		line=${line#export }
+		export "${line%%=*}=${line#*=}"
+	done < <(atuin dotfiles var list)
+	unset line
 fi
 
 export PYENV_ROOT="$HOME/.pyenv"

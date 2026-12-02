@@ -202,3 +202,12 @@ alias blender='/Applications/Blender.app/Contents/MacOS/Blender'
 
 # CAD exchanger
 alias cad_exchanger='/Applications/CAD\ Exchanger.app/Contents/MacOS/ExchangerConv'
+
+# moved from atuin dotfiles, which atuin no longer loads (atuinsh/atuin#4193)
+alias grep_dotnet='grep --color=auto --exclude=*{.dll,.pdb,.dat,.ttf,.js,.map,.woff,.woff3,.svg,.css,.png,.cache,.nupkg,.eot,.less,.xlsx,.json,.xml,.XML} '
+alias grep_dotnet_cs='grep --color=auto --include=*{.cs,.config,.csproj} '
+alias grep_web='grep --color=auto --exclude-dir={bundles,dist,node_modules,bower_components,coverage} '
+alias mutt_alex='neomutt'
+alias mutt_craffy='neomutt -F ~/.config/neomutt/neomuttrc_craffy'
+alias mutt_gravity='neomutt -F ~/.config/neomutt/neomuttrc_gravity'
+alias vscode_settings='nvim "$HOME/Library/Application Support/Code/User/settings.json"'
