@@ -12,8 +12,8 @@
         "glm-5.3-flash:cloud": {
           "name": "glm-5.3-flash"
         },
-        "glm-5.3:cloud": {
-          "name": "glm-5.3"
+        "glm-5.4:cloud": {
+          "name": "glm-5.4"
         },
         "kimi-k3:cloud": {
           "name": "kimi-k3"
