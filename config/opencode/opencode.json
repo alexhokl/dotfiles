@@ -9,6 +9,12 @@
         "gemma4:26b-mlx": {
           "name": "gemma4:26b"
         },
+        "medgemma2:e4b": {
+          "name": "medgemma2:e4b"
+        },
+        "medgemma2:26b-a4b": {
+          "name": "medgemma2:26b"
+        },
         "glm-5.3-flash:cloud": {
           "name": "glm-5.3-flash"
         },
