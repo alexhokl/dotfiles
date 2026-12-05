@@ -3,8 +3,8 @@
   "provider": {
     "ollama": {
       "models": {
-        "qwen3.6:27b-mlx": {
-          "name": "qwen3.6:27b"
+        "qwen4:35b-a3b-nvfp4": {
+          "name": "qwen4:35b-a3b"
         },
         "gemma4:26b-mlx": {
           "name": "gemma4:26b"
