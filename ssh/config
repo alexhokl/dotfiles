@@ -6,3 +6,8 @@ Host ssh.bitbucket.org
   User git
   IdentityAgent /Users/alex/.gnupg/S.gpg-agent.ssh
 
+# Post-quantum hybrids first; no 256-bit ECC (P-256 / plain X25519) key exchange.
+# Overrides Apple's /etc/ssh/crypto/apple.conf, which prepends ecdh-sha2-nistp256.
+Host *
+  KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512
+

@@ -14,15 +14,12 @@ gpg_add_subkey() {
 		return 1
 	fi
 
-  local KEY_TYPE EXPIRATION PASSPHRASE DEFAULT_EXPIRATION KEYFP ENCRYPT_KEY_TYPE SUBKEY_TYPE
+  local KEY_TYPE EXPIRATION PASSPHRASE DEFAULT_EXPIRATION KEYFP
 
-  KEY_TYPE=$(gum choose "rsa4096" "ed25519")
-
-  if [ "$KEY_TYPE" = "ed25519" ]; then
-    ENCRYPT_KEY_TYPE="cv25519"
-  else
-    ENCRYPT_KEY_TYPE="$KEY_TYPE"
-  fi
+  # RSA 4096 only: the Dec 2026 NSA advisory flags Ed25519/X25519
+  # (https://words.filippo.io/nsa-advisory/), and the YubiKey cannot hold
+  # Kyber (ML-KEM) or ML-DSA keys.
+  KEY_TYPE="rsa4096"
 
   DEFAULT_EXPIRATION="$(( $(date +%Y) + 1 ))-01-01"
   while true; do
@@ -42,10 +39,8 @@ gpg_add_subkey() {
   fi
 
   for SUBKEY in sign encrypt auth ; do \
-    SUBKEY_TYPE="$KEY_TYPE"
-    [ "$SUBKEY" = "encrypt" ] && SUBKEY_TYPE="$ENCRYPT_KEY_TYPE"
     if ! echo "$PASSPHRASE" | gpg --batch --pinentry-mode=loopback --passphrase-fd 0 \
-        --quick-add-key "$KEYFP" "$SUBKEY_TYPE" "$SUBKEY" "$EXPIRATION"; then
+        --quick-add-key "$KEYFP" "$KEY_TYPE" "$SUBKEY" "$EXPIRATION"; then
       echo "Failed to add $SUBKEY subkey"
       return 1
     fi
