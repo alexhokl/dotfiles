@@ -620,6 +620,51 @@ function vgum() {
 	git status --short | grep UU | awk '{print "\"" $2 "\""}' | xargs $EDITOR
 }
 
+# Unmounts one or more volumes selected with gum.
+# Usage: umount_volume
+# Dependencies: gum, diskutil (macOS) or umount (Linux)
+# Description: Lists mounted volumes under /Volumes (macOS) or /media and
+#              /mnt (Linux), excluding the system volume, lets the user pick
+#              one or more with gum, and unmounts each one. On macOS the
+#              whole disk holding the volume is ejected (all its volumes are
+#              unmounted and the device is released, e.g. a Kobo leaves USB
+#              mode).
+function umount_volume() {
+	if [ -z "$(which gum)" ]; then
+		echo "gum has not been installed"
+		return 1
+	fi
+
+	local volumes
+	if [ "$(uname)" = "Darwin" ]; then
+		# skip symlinks such as "Macintosh HD" -> /
+		volumes=$(find /Volumes -mindepth 1 -maxdepth 1 -type d)
+	else
+		volumes=$(findmnt -rn -o TARGET | grep -E '^/(media|mnt)/')
+	fi
+	if [ -z "$volumes" ]; then
+		echo "No volume is mounted"
+		return 1
+	fi
+
+	local selected
+	# with --no-limit, items are toggled with space/x before enter
+	selected=$(echo "$volumes" | gum choose --no-limit --header "Select volumes to unmount (space/x to select, enter to confirm)")
+	if [ -z "$selected" ]; then
+		echo "No volume is selected"
+		return 0
+	fi
+
+	local volume
+	while IFS= read -r volume; do
+		if [ "$(uname)" = "Darwin" ]; then
+			diskutil eject "$volume"
+		else
+			umount "$volume" || sudo umount "$volume"
+		fi
+	done <<< "$selected"
+}
+
 source ${HOME}/.functions_fzf
 source ${HOME}/.functions_azure
 source ${HOME}/.functions_cloudflare
