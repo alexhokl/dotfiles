@@ -3,4 +3,5 @@ font-family = "ComicShannsMono Nerd Font Mono"
 font-family = "Osaka-Mono"
 # font-family = "Inconsolata Nerd Font Mono"
 #
-keybind = opt+h=goto_split:left
+keybind = cmd+h=goto_split:left
+keybind = cmd+shift+h=new_split:left
