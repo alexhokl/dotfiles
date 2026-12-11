@@ -3,8 +3,6 @@
     "defaultMode": "plan"
   },
   "model": "opus",
-  "autoMemoryEnabled": false,
-  "autoDreamEnabled": false,
   "hooks": {
     "PostToolUse": [
       {
@@ -41,5 +39,8 @@
     ]
   },
   "enabledPlugins": {},
-  "awaySummaryEnabled": false
+  "awaySummaryEnabled": false,
+  "autoMemoryEnabled": false,
+  "autoDreamEnabled": false,
+  "skipWorkflowUsageWarning": true
 }
