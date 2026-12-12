@@ -30,7 +30,7 @@ dotfiles: ## Installs the dotfiles.
 	done; \
 	ln -fn $(CURDIR)/gitignore $(HOME)/.gitignore;
 	# git update-index --skip-worktree $(CURDIR)/.gitconfig;
-	mkdir -p $(HOME)/.config $(HOME)/.config/zed $(HOME)/.config/opencode $(HOME)/.claude;
+	mkdir -p $(HOME)/.config $(HOME)/.config/zed $(HOME)/.config/opencode $(HOME)/.claude $(HOME)/.config/agento11y;
 	ln -snf $(CURDIR)/.i3 $(HOME)/.config/sway;
 	ln -snf $(CURDIR)/config/kdiff3rc $(HOME)/.config/kdiff3rc;
 	ln -snf $(CURDIR)/config/atuin $(HOME)/.config/atuin;
@@ -41,6 +41,7 @@ dotfiles: ## Installs the dotfiles.
 	ln -snf $(CURDIR)/config/fontconfig $(HOME)/.config/fontconfig;
 	ln -snf $(CURDIR)/config/opencode/opencode.json $(HOME)/.config/opencode/opencode.json;
 	ln -snf $(CURDIR)/config/claude/settings.json $(HOME)/.claude/settings.json;
+	ln -snf $(CURDIR)/config/agento11y/config.env $(HOME)/.config/agento11y/config.env;
 	# if [[ "$$OSTYPE" == "darwin"* ]]; then \
 	# 	ln -snf $(CURDIR)/config/confluence-cli "$(HOME)/Library/Application Support/confluence-cli"; \
 	# else \
