@@ -149,3 +149,72 @@ function mlx_image_prompt() {
 
 	mlx_vlm.generate --model "$model" --prompt "$prompt" --image "$image_file"
 }
+
+function mlx_image_to_svg() {
+	if [ -z "$(which uv)" ]; then
+		echo "uv has not been installed"
+		return
+	fi
+	if [ -z "$(which hf)" ]; then
+		echo "hf has not been installed"
+		return
+	fi
+	if [ -z "$(which gum)" ]; then
+		echo "gum has not been installed"
+		return
+	fi
+	if [ -z "$(which fd)" ]; then
+		echo "fd has not been installed"
+		return
+	fi
+
+	local image_file model model_path temperature output_path
+
+	image_file=$(fd --absolute-path -e png -e jpg -e jpeg -e webp . . | gum filter --limit=1 --header "Select an image file...")
+	if [ -z "$image_file" ]; then
+		echo No image file selected
+		return
+	fi
+
+	# MLX builds of baidu/Unlimited-SVG bundling unlimited_svg_mlx.py
+	# (written for mlx-vlm 0.8.1); 8bit is close to bf16, 4bit is smaller
+	model=$(printf '%s\n' \
+		Xylolabs/Unlimited-SVG-MLX-8bit \
+		Xylolabs/Unlimited-SVG-MLX-4bit \
+		Xylolabs/Unlimited-SVG-MLX-bf16 \
+		other | gum filter --limit=1 --header "Select a model...")
+	if [ "$model" = "other" ]; then
+		model=$(gum input --header "Enter the model (must bundle unlimited_svg_mlx.py)" --placeholder="Xylolabs/...")
+	fi
+	if [ -z "$model" ]; then
+		echo No model entered
+		return
+	fi
+
+	# 0 for diagrams, logos, charts and CAD; 0.6 for photos
+	temperature=$(printf '%s\n' 0 0.6 | gum filter --limit=1 --header "Select a temperature (0: diagrams/logos, 0.6: photos)...")
+	if [ -z "$temperature" ]; then
+		echo No temperature selected
+		return
+	fi
+
+	local basename
+	basename="${image_file##*/}"
+	output_path=$(gum input --header "Enter the output path" --value="${basename%.*}.svg")
+	if [ -z "$output_path" ]; then
+		echo No output path entered
+		return
+	fi
+
+	model_path=$(hf download "$model" --quiet | tail -n 1)
+	if [ ! -f "$model_path/unlimited_svg_mlx.py" ]; then
+		echo "$model does not contain unlimited_svg_mlx.py"
+		return
+	fi
+
+	# --model is passed explicitly as the script resolves its own path into
+	# the blobs directory of the Hugging Face cache
+	uv run --no-project --quiet --with mlx-vlm==0.8.1 --with pillow \
+		python -I "$model_path/unlimited_svg_mlx.py" "$image_file" \
+		--model "$model_path" --temperature "$temperature" --out "$output_path"
+}
