@@ -42,6 +42,12 @@ dotfiles: ## Installs the dotfiles.
 	ln -snf $(CURDIR)/config/opencode/opencode.json $(HOME)/.config/opencode/opencode.json;
 	ln -snf $(CURDIR)/config/claude/settings.json $(HOME)/.claude/settings.json;
 	ln -snf $(CURDIR)/config/agento11y/config.env $(HOME)/.config/agento11y/config.env;
+	if [[ "$$OSTYPE" == "darwin"* ]]; then \
+		mkdir -p "$(HOME)/Library/Application Support"; \
+		ln -snf $(CURDIR)/config/weathr "$(HOME)/Library/Application Support/weathr"; \
+	else \
+		ln -snf $(CURDIR)/config/weathr $(HOME)/.config/weathr; \
+	fi;
 	# if [[ "$$OSTYPE" == "darwin"* ]]; then \
 	# 	ln -snf $(CURDIR)/config/confluence-cli "$(HOME)/Library/Application Support/confluence-cli"; \
 	# else \

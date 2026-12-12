@@ -1,0 +1,22 @@
+# weathr (https://github.com/Veirt/weathr) configuration
+# Linked by `make dotfiles` to ~/Library/Application Support/weathr/config.toml
+# on macOS and ~/.config/weathr/config.toml on Linux.
+
+# Hide the HUD (Heads Up Display) with weather details
+hide_hud = false
+# Run silently without startup messages (errors still shown)
+silent = false
+
+[location]
+# Hong Kong (auto = true detects the location via IP with ipinfo.io instead)
+latitude = 22.3193
+longitude = 114.1694
+auto = false
+city = "Hong Kong"
+# How to display the location in the HUD: "coordinates" | "city" | "mixed"
+display = "city"
+
+[units]
+temperature = "celsius"
+wind_speed = "kmh"
+precipitation = "mm"
