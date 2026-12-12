@@ -1,0 +1,21 @@
+# weathr (https://github.com/Veirt/weathr) configuration
+# Linked by `make dotfiles` to ~/Library/Application Support/weathr/config.toml
+# on macOS and ~/.config/weathr/config.toml on Linux.
+
+# Hide the HUD (Heads Up Display) with weather details
+hide_hud = false
+# Run silently without startup messages (errors still shown)
+silent = false
+
+[location]
+# Detect location via IP (ipinfo.io), so no coordinates are kept in this
+# public repository. For a fixed location, set auto = false and export
+# WEATHR_LATITUDE and WEATHR_LONGITUDE (e.g. in ~/.extra).
+auto = true
+# How to display the location in the HUD: "coordinates" | "city" | "mixed"
+display = "city"
+
+[units]
+temperature = "celsius"
+wind_speed = "kmh"
+precipitation = "mm"
