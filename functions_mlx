@@ -25,7 +25,8 @@ function mlx_audio_transcribe() {
 	# languages: whisper and Qwen3-ASR cover en/ja/zh/yue; SenseVoiceSmall
 	# zh/yue/en/ja/ko; Fun-ASR-Nano zh/en/ja; GLM-ASR-Nano zh/yue/en;
 	# parakeet-tdt_ctc-0.6b-ja ja only; parakeet-tdt-0.6b-v3 en and European;
-	# VibeVoice-ASR long-form with speaker diarisation
+	# VibeVoice-ASR long-form with speaker diarisation; cohere-transcribe-2.0
+	# 14 languages incl. en/ja/zh (no yue) and auto
 	model=$(printf '%s\n' \
 		mlx-community/whisper-large-v3-turbo-asr-fp16 \
 		mlx-community/whisper-large-v3-asr-fp16 \
@@ -37,6 +38,8 @@ function mlx_audio_transcribe() {
 		mlx-community/parakeet-tdt_ctc-0.6b-ja \
 		mlx-community/parakeet-tdt-0.6b-v3 \
 		mlx-community/VibeVoice-ASR-4bit \
+		mlx-community/cohere-transcribe-2.0-8bit \
+		mlx-community/cohere-transcribe-2.0-nano-8bit \
 		other | gum filter --limit=1 --header "Select a model...")
 	if [ "$model" = "other" ]; then
 		model=$(gum input --header "Enter the model" --placeholder="mlx-community/...")
@@ -46,7 +49,7 @@ function mlx_audio_transcribe() {
 		return
 	fi
 
-	language=$(printf '%s\n' en ja zh yue | gum filter --limit=1 --header "Select a language...")
+	language=$(printf '%s\n' en ja zh yue auto | gum filter --limit=1 --header "Select a language...")
 	if [ -z "$language" ]; then
 		echo No language selected
 		return
