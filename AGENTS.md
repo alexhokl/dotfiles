@@ -17,6 +17,12 @@ Personal dotfiles (bash, macOS primary, some Linux/i3 leftovers). Installed by s
   `Makefile` (e.g. `config/opencode/opencode.json` ->
   `~/.config/opencode/opencode.json`, `config/claude/settings.json` ->
   `~/.claude/settings.json`).
+- The OpenWork desktop app (OpenCode GUI) reads
+  `~/.config/opencode/opencode.json`, i.e. `config/opencode/opencode.json`
+  here, so its providers and MCP servers need no separate setup. Changes
+  made in OpenWork's settings write through the symlink into this repo;
+  review them with `git diff`, and keep workspace-only settings in a
+  workspace `opencode.json`.
 - Agent skills are not kept here; they live in repository `skills`
   (`~/git/skills`) and are installed with `task link` there.
 - Bash completions go in `config/bash_completion.d/`.
