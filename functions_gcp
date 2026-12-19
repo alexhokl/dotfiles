@@ -14,6 +14,26 @@ function gcp_accounts() {
 	gcloud auth application-default login
 }
 
+# Usage: _pick HEADER < lines
+# Prints the line chosen from stdin, or nothing if none is chosen. Inside a
+# Rex pane (REX_BLOCK set) it uses the Rex app's picker (action `pick` in
+# config/rex/init.lua); elsewhere it uses gum filter. A single line is
+# chosen without asking, like gum's --select-if-one.
+# Dependencies: jq, gum (outside Rex), rex (inside Rex)
+_pick() {
+	local header=$1 items
+	items=$(jq -R . | jq -s .)
+	if [ -n "$REX_BLOCK" ] && command -v rex >/dev/null; then
+		case "$(jq length <<<"$items")" in
+		0) return ;;
+		1) jq -r '.[0]' <<<"$items" ;;
+		*) rex --timeout 310s do pick --args "$(jq -n --arg t "$header" --argjson i "$items" '{title: $t, items: $i}')" --json | jq -r '. // empty' ;;
+		esac
+	else
+		jq -r '.[]' <<<"$items" | gum filter --limit=1 --select-if-one --header "$header"
+	fi
+}
+
 # Usage: _gcp_account_project_select
 # Asks for an account (gcloud auth list), then a project of that account.
 # Sets CLOUDSDK_CORE_ACCOUNT and project_id in the caller's scope; the caller
@@ -21,7 +41,7 @@ function gcp_accounts() {
 # account applies only to that function's gcloud calls.
 # Returns 1 if nothing is selected.
 _gcp_account_project_select() {
-	CLOUDSDK_CORE_ACCOUNT=$(gcloud auth list --format "value(account)" | gum filter --limit=1 --select-if-one --header "Select an account...")
+	CLOUDSDK_CORE_ACCOUNT=$(gcloud auth list --format "value(account)" | _pick "Select an account...")
 	if [ -z "$CLOUDSDK_CORE_ACCOUNT" ]; then
 		echo No account selected
 		return 1
@@ -46,7 +66,7 @@ function gcp_projects() {
 	local project_name project_id
 	local -x CLOUDSDK_CORE_ACCOUNT
 
-	CLOUDSDK_CORE_ACCOUNT=$(gcloud auth list --format "value(account)" | gum filter --limit=1 --select-if-one --header "Select an account...")
+	CLOUDSDK_CORE_ACCOUNT=$(gcloud auth list --format "value(account)" | _pick "Select an account...")
 	if [ -z "$CLOUDSDK_CORE_ACCOUNT" ]; then
 		echo No account selected
 		return 1
