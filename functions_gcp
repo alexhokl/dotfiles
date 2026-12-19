@@ -14,23 +14,59 @@ function gcp_accounts() {
 	gcloud auth application-default login
 }
 
-# Usage: _pick HEADER < lines
-# Prints the line chosen from stdin, or nothing if none is chosen. Inside a
-# Rex pane (REX_BLOCK set) it uses the Rex app's picker (action `pick` in
-# config/rex/init.lua); elsewhere it uses gum filter. A single line is
-# chosen without asking, like gum's --select-if-one.
-# Dependencies: jq, gum (outside Rex), rex (inside Rex)
+# Usage: _pick [--multi] [--select-if-one] HEADER < lines
+# Prints the id of the line chosen from stdin (one id per line with --multi),
+# or nothing if none is chosen. A line is `id`, or `id<TAB>description...`
+# when the list shows more than the id; ids in such lines contain no spaces.
+# Inside a Rex pane (REX_BLOCK set) it uses the Rex app's picker (action
+# `pick` in config/rex/init.lua), with the descriptions as subtitles and
+# duplicate ids merged. Elsewhere, or with more than 2,000 ids (Rex's limit),
+# it uses gum filter with the columns aligned.
+# --select-if-one returns a single line without asking.
+# Dependencies: jq, column and gum (outside Rex), rex (inside Rex)
 _pick() {
-	local header=$1 items
-	items=$(jq -R . | jq -s .)
-	if [ -n "$REX_BLOCK" ] && command -v rex >/dev/null; then
-		case "$(jq length <<<"$items")" in
-		0) return ;;
-		1) jq -r '.[0]' <<<"$items" ;;
-		*) rex --timeout 310s do pick --args "$(jq -n --arg t "$header" --argjson i "$items" '{title: $t, items: $i}')" --json | jq -r '. // empty' ;;
+	local multi=false select_if_one=false header lines items count
+	while [ $# -gt 0 ]; do
+		case "$1" in
+		--multi) multi=true ;;
+		--select-if-one) select_if_one=true ;;
+		*) break ;;
 		esac
+		shift
+	done
+	header=$1
+	lines=$(grep -v '^$')
+	[ -z "$lines" ] && return
+
+	# [{id, subtitle?}] in input order, one per id
+	items=$(jq -R 'split("\t") | {id: .[0], subtitle: (.[1:] | map(select(length > 0)) | join(" · "))}' <<<"$lines" | jq -s '
+		reduce .[] as $i ({order: [], by: {}};
+			if .by[$i.id] then
+				.by[$i.id].subtitle = ([.by[$i.id].subtitle, $i.subtitle] | map(select(. != "")) | join("; "))
+			else
+				.order += [$i.id] | .by[$i.id] = $i
+			end)
+		| . as $r | [$r.order[] | $r.by[.] | if .subtitle == "" then {id} else . end]')
+	count=$(jq length <<<"$items")
+
+	if $select_if_one && [ "$count" -eq 1 ]; then
+		jq -r '.[0].id' <<<"$items"
+		return
+	fi
+
+	if [ -n "$REX_BLOCK" ] && command -v rex >/dev/null && [ "$count" -le 2000 ]; then
+		rex --timeout 310s do pick --args "$(jq -n --arg t "$header" --argjson i "$items" --argjson m "$multi" '{title: $t, items: $i, multiple: $m}')" --json |
+			jq -r 'if type == "array" then .[] elif . == null then empty else . end'
+		return
+	fi
+
+	local limit=--limit=1 select=()
+	$multi && limit=--no-limit
+	$select_if_one && select=(--select-if-one)
+	if grep -q $'\t' <<<"$lines"; then
+		column -t -s $'\t' <<<"$lines" | gum filter "$limit" "${select[@]}" --header "$header" | awk '{print $1}'
 	else
-		jq -r '.[]' <<<"$items" | gum filter --limit=1 --select-if-one --header "$header"
+		gum filter "$limit" "${select[@]}" --header "$header" <<<"$lines"
 	fi
 }
 
@@ -41,12 +77,12 @@ _pick() {
 # account applies only to that function's gcloud calls.
 # Returns 1 if nothing is selected.
 _gcp_account_project_select() {
-	CLOUDSDK_CORE_ACCOUNT=$(gcloud auth list --format "value(account)" | _pick "Select an account...")
+	CLOUDSDK_CORE_ACCOUNT=$(gcloud auth list --format "value(account)" | _pick --select-if-one "Select an account...")
 	if [ -z "$CLOUDSDK_CORE_ACCOUNT" ]; then
 		echo No account selected
 		return 1
 	fi
-	project_id=$(gcloud projects list --format "value(project_id)" | gum filter --limit=1 --select-if-one --header "Select a project...")
+	project_id=$(gcloud projects list --format "value(project_id)" | _pick --select-if-one "Select a project...")
 	if [ -z "$project_id" ]; then
 		echo No project selected
 		return 1
@@ -66,13 +102,13 @@ function gcp_projects() {
 	local project_name project_id
 	local -x CLOUDSDK_CORE_ACCOUNT
 
-	CLOUDSDK_CORE_ACCOUNT=$(gcloud auth list --format "value(account)" | _pick "Select an account...")
+	CLOUDSDK_CORE_ACCOUNT=$(gcloud auth list --format "value(account)" | _pick --select-if-one "Select an account...")
 	if [ -z "$CLOUDSDK_CORE_ACCOUNT" ]; then
 		echo No account selected
 		return 1
 	fi
 
-	project_name=$(gcloud projects list --format "value(name)" | gum filter --limit=1 --select-if-one --header "Select a project...")
+	project_name=$(gcloud projects list --format "value(name)" | _pick --select-if-one "Select a project...")
 	if [ -z "$project_name" ]; then
 		echo No project selected
 		return 1
@@ -117,13 +153,12 @@ function gcp_vm_start() {
 		return
 	fi
 
-	local selection vm_name project_id
+	local vm_name project_id
 
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	selection=$(gcloud compute instances list --project $project_id --format json | jq -r '.[] | select(.status!="RUNNING") | .name + " (" + .status + ")"' | gum filter --limit=1)
-	vm_name=$(echo $selection | awk '{print $1}')
+	vm_name=$(gcloud compute instances list --project $project_id --format json | jq -r '.[] | select(.status!="RUNNING") | .name + "\t" + .status' | _pick "Select a VM...")
 	if [ -z "$vm_name" ]; then
 		echo No VM selected
 		return
@@ -145,13 +180,12 @@ function gcp_vm_stop() {
 		return
 	fi
 
-	local selection vm_name project_id
+	local vm_name project_id
 
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	selection=$(gcloud compute instances list --project $project_id --format json | jq -r '.[] | select(.status!="TERMINATED") | .name + " (" + .status + ")"' | gum filter --limit=1)
-	vm_name=$(echo $selection | awk '{print $1}')
+	vm_name=$(gcloud compute instances list --project $project_id --format json | jq -r '.[] | select(.status!="TERMINATED") | .name + "\t" + .status' | _pick "Select a VM...")
 	if [ -z "$vm_name" ]; then
 		echo No VM selected
 		return
@@ -219,7 +253,7 @@ function gcp_project_compute_ssh_key_update() {
 		return
 	fi
 
-	local selection vm_name key_file project_id
+	local vm_name key_file project_id
 
 	key_file=$(mktemp)
 
@@ -247,13 +281,12 @@ function gcp_vm_reset() {
 		return
 	fi
 
-	local selection vm_name project_id
+	local vm_name project_id
 
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	selection=$(gcloud compute instances list --project $project_id --format json | jq -r '.[] | .name + " (" + .status + ")"' | gum filter --limit=1)
-	vm_name=$(echo $selection | awk '{print $1}')
+	vm_name=$(gcloud compute instances list --project $project_id --format json | jq -r '.[] | .name + "\t" + .status' | _pick "Select a VM...")
 	if [ -z "$vm_name" ]; then
 		echo No VM selected
 		return
@@ -275,13 +308,12 @@ function gcp_vm_describe() {
 		return
 	fi
 
-	local selection vm_name project_id
+	local vm_name project_id
 
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	selection=$(gcloud compute instances list --project $project_id --format json | jq -r '.[] | .name + " (" + .status + ")"' | gum filter --limit=1)
-	vm_name=$(echo $selection | awk '{print $1}')
+	vm_name=$(gcloud compute instances list --project $project_id --format json | jq -r '.[] | .name + "\t" + .status' | _pick "Select a VM...")
 	if [ -z "$vm_name" ]; then
 		echo No VM selected
 		return
@@ -330,7 +362,7 @@ function gcp_vm_machine_types_available() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-  region=$(gcloud compute regions list --format "value(name)" | gum filter --limit=1)
+  region=$(gcloud compute regions list --format "value(name)" | _pick "Select a region...")
   if [ -z "$region" ]; then
     echo No region selected
     return
@@ -353,13 +385,12 @@ function gcp_build_logs() {
 		return
 	fi
 
-	local selection build_id project_id
+	local build_id project_id
 
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	selection=$(gcloud builds list --project $project_id --limit 20 --format json | jq -r '.[] | .createTime + "," + .id + "," + .substitutions.REPO_NAME + "," + .substitutions.TAG_NAME + "," + .substitutions.SHORT_SHA' | gum table -c Time,ID,Repo,Tag,Commit -w 30,5,30,10,10)
-	build_id=$(echo $selection | awk -F, '{print $2}')
+	build_id=$(gcloud builds list --project $project_id --limit 20 --format json | jq -r '.[] | [.id, .createTime, .substitutions.REPO_NAME, .substitutions.TAG_NAME, .substitutions.SHORT_SHA] | map(. // "") | join("\t")' | _pick "Select a build...")
 	if [ -z "$build_id" ]; then
 		echo No build selected
 		return
@@ -382,12 +413,12 @@ gcp_bucket_ls() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	bucket=$(gcloud storage ls --project=$project_id | gum filter --limit=1)
+	bucket=$(gcloud storage ls --project=$project_id | _pick "Select a bucket...")
 	if [ -z "$bucket" ]; then
 		echo No bucket selected
 		return
 	fi
-	directory=$(gcloud storage ls --project=$project_id $bucket | gum filter --limit=1)
+	directory=$(gcloud storage ls --project=$project_id $bucket | _pick "Select a directory...")
 	if [ -z "$directory" ]; then
 		echo No directory selected
 		return
@@ -410,12 +441,12 @@ gcp_bucket_rm() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	bucket=$(gcloud storage ls --project=$project_id | gum filter --limit=1)
+	bucket=$(gcloud storage ls --project=$project_id | _pick "Select a bucket...")
 	if [ -z "$bucket" ]; then
 		echo No bucket selected
 		return
 	fi
-	gcloud storage ls --project=$project_id $bucket | gum filter --no-limit --header="Select files..." | xargs -n 1 gcloud storage rm --project=$project_id
+	gcloud storage ls --project=$project_id $bucket | _pick --multi "Select files to delete..." | xargs -n 1 gcloud storage rm --project=$project_id
 }
 
 gcp_bucket_role_bindings() {
@@ -464,7 +495,7 @@ gcp_vpc_peerings() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	vpc=$(gcloud compute networks list --project $project_id --format "value(name)" | gum filter --limit=1)
+	vpc=$(gcloud compute networks list --project $project_id --format "value(name)" | _pick "Select a VPC network...")
 	if [ -z "$vpc" ]; then
 		echo No VPC selected
 		return
@@ -490,13 +521,13 @@ gcp_role_bindings() {
 
 	local org_name member_name
 
-	org_name=$(gcloud organizations list --format json | jq -r '.[] | .displayName + "," + .name' | gum table -c Name,ID -w 50,50 | awk -F, '{print $2}')
+	org_name=$(gcloud organizations list --format json | jq -r '.[] | .name + "\t" + .displayName' | _pick "Select an organization...")
 	if [ -z "$org_name" ]; then
 		echo No organization selected
 		return
 	fi
 
-	member_name=$(gcloud organizations get-iam-policy $org_name --format json | jq -r '.bindings[] | .members[]' | sort | uniq | gum filter --limit=1)
+	member_name=$(gcloud organizations get-iam-policy $org_name --format json | jq -r '.bindings[] | .members[]' | sort | uniq | _pick "Select a member...")
 	if [ -z "$member_name" ]; then
 		echo No member selected
 		return
@@ -520,7 +551,7 @@ gcp_role_list() {
 		return
 	fi
 
-	gcloud iam roles list --format json | jq -r '.[] | .name + "," + .title' | gum filter
+	gcloud iam roles list --format json | jq -r '.[] | .name + "\t" + .title' | _pick "Select a role..."
 }
 
 gcp_role_permissions_list() {
@@ -539,7 +570,7 @@ gcp_role_permissions_list() {
 
 	local role_name
 
-	role_name=$(gcp_role_list | awk -F, '{print $1}')
+	role_name=$(gcp_role_list)
 	if [ -z "$role_name" ]; then
 		echo No role selected
 		return
@@ -622,7 +653,7 @@ gcp_service_account_role_list() {
 
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
-  service_account_email=$(gcloud iam service-accounts list --project $project_id --format "value(email)" | gum filter --limit=1)
+  service_account_email=$(gcloud iam service-accounts list --project $project_id --format "value(email)" | _pick "Select a service account...")
   if [ -z "$service_account_email" ]; then
     echo No service account selected
     return
@@ -652,7 +683,7 @@ gcp_sql_authorized_ip_addresses_list() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	server_name=$(gcloud sql instances list --project $project_id --format "value(name)" | gum filter --limit=1)
+	server_name=$(gcloud sql instances list --project $project_id --format "value(name)" | _pick "Select a Cloud SQL instance...")
 	if [ -z "$server_name" ]; then
 		echo No server selected
 		return
@@ -688,7 +719,7 @@ gcp_sql_authorized_ip_addresses_list_by_name() {
 		gcloud sql instances describe $s --project $project_id --format json | jq -r ".settings.ipConfiguration.authorizedNetworks[] | .name" >> $name_list_file
 	done
 
-	name=$(cat $name_list_file | sort | uniq | gum filter --limit=1)
+	name=$(cat $name_list_file | sort | uniq | _pick "Select an authorized network...")
 	if [ -z "$name" ]; then
 		echo No rule name selected
 		return
@@ -724,7 +755,7 @@ gcp_sql_authorized_ip_addresses_update_by_name() {
 		gcloud sql instances describe $s --project $project_id --format json | jq -r ".settings.ipConfiguration.authorizedNetworks[] | .name" >> $name_list_file
 	done
 
-	name=$(cat $name_list_file | sort | uniq | gum filter --limit=1)
+	name=$(cat $name_list_file | sort | uniq | _pick "Select an authorized network...")
 	if [ -z "$name" ]; then
 		echo No rule name selected
 		return
@@ -780,7 +811,7 @@ gcp_sql_authorized_ip_addresses_add() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	server_name=$(gcloud sql instances list --project $project_id --format "value(name)" | gum filter --limit=1)
+	server_name=$(gcloud sql instances list --project $project_id --format "value(name)" | _pick "Select a Cloud SQL instance...")
 	if [ -z "$server_name" ]; then
 		echo No SQL server selected
 		return
@@ -835,13 +866,13 @@ gcp_sql_authorized_ip_addresses_update() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	server_name=$(gcloud sql instances list --project $project_id --format "value(name)" | gum filter --limit=1)
+	server_name=$(gcloud sql instances list --project $project_id --format "value(name)" | _pick "Select a Cloud SQL instance...")
 	if [ -z "$server_name" ]; then
 		echo No SQL server selected
 		return
 	fi
 
-	rule_name=$(gcloud sql instances describe $server_name --project $project_id --format "value(settings.ipConfiguration.authorizedNetworks[].name)" | sort | gum filter --limit=1)
+	rule_name=$(gcloud sql instances describe $server_name --project $project_id --format "value(settings.ipConfiguration.authorizedNetworks[].name)" | sort | _pick "Select an authorized network...")
 	if [ -z "$rule_name" ]; then
 		echo No rules found
 		return
@@ -888,13 +919,13 @@ gcp_sql_authorized_ip_addresses_delete() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	server_name=$(gcloud sql instances list --project $project_id --format "value(name)" | gum filter --limit=1)
+	server_name=$(gcloud sql instances list --project $project_id --format "value(name)" | _pick "Select a Cloud SQL instance...")
 	if [ -z "$server_name" ]; then
 		echo No SQL server selected
 		return
 	fi
 
-	rule_name=$(gcloud sql instances describe $server_name --project $project_id --format "value(settings.ipConfiguration.authorizedNetworks[].name)" | sort | gum filter --limit=1)
+	rule_name=$(gcloud sql instances describe $server_name --project $project_id --format "value(settings.ipConfiguration.authorizedNetworks[].name)" | sort | _pick "Select an authorized network...")
 	if [ -z "$rule_name" ]; then
 		echo No rules found
 		return
@@ -946,7 +977,7 @@ gcp_sql_describe() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	server_name=$(gcloud sql instances list --project $project_id --format "value(name)" | gum filter --limit=1)
+	server_name=$(gcloud sql instances list --project $project_id --format "value(name)" | _pick "Select a Cloud SQL instance...")
 	if [ -z "$server_name" ]; then
 		echo No SQL server selected
 		return
@@ -970,7 +1001,7 @@ gcp_sql_database_list() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-  server_name=$(gcloud sql instances list --project $project_id --format "value(name)" | gum filter --limit=1)
+  server_name=$(gcloud sql instances list --project $project_id --format "value(name)" | _pick "Select a Cloud SQL instance...")
 	if [ -z "$server_name" ]; then
 		echo No SQL server selected
 		return
@@ -994,7 +1025,7 @@ gcp_sql_database_add() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	server_name=$(gcloud sql instances list --project $project_id --format "value(name)" | gum filter --limit=1)
+	server_name=$(gcloud sql instances list --project $project_id --format "value(name)" | _pick "Select a Cloud SQL instance...")
 	if [ -z "$server_name" ]; then
 		echo No SQL server selected
 		return
@@ -1024,13 +1055,13 @@ gcp_sql_database_delete() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	server_name=$(gcloud sql instances list --project $project_id --format "value(name)" | gum filter --limit=1)
+	server_name=$(gcloud sql instances list --project $project_id --format "value(name)" | _pick "Select a Cloud SQL instance...")
 	if [ -z "$server_name" ]; then
 		echo No SQL server selected
 		return
 	fi
 
-	database_name=$(gcloud sql databases list -i $server_name --project $project_id --format "value(name)" | gum filter --limit=1)
+	database_name=$(gcloud sql databases list -i $server_name --project $project_id --format "value(name)" | _pick "Select a database...")
 	if [ -z "$database_name" ]; then
 		echo No database selected
 		return
@@ -1058,7 +1089,7 @@ gcp_sql_database_flags_list() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	server_name=$(gcloud sql instances list --project $project_id --format "value(name)" | gum filter --limit=1)
+	server_name=$(gcloud sql instances list --project $project_id --format "value(name)" | _pick "Select a Cloud SQL instance...")
 	if [ -z "$server_name" ]; then
 		echo No SQL server selected
 		return
@@ -1082,7 +1113,7 @@ gcp_sql_database_flag_patch() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	server_name=$(gcloud sql instances list --project $project_id --format "value(name)" | gum filter --limit=1)
+	server_name=$(gcloud sql instances list --project $project_id --format "value(name)" | _pick "Select a Cloud SQL instance...")
 	if [ -z "$server_name" ]; then
 		echo No SQL server selected
 		return
@@ -1136,7 +1167,7 @@ gcp_sql_export_create() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-  server_name=$(gcloud sql instances list --project $project_id --format "value(name)" | gum filter --limit=1)
+  server_name=$(gcloud sql instances list --project $project_id --format "value(name)" | _pick "Select a Cloud SQL instance...")
 	if [ -z "$server_name" ]; then
 		echo No SQL server selected
 		return
@@ -1149,13 +1180,13 @@ gcp_sql_export_create() {
 		is_mssql=true
 	fi
 
-	database_name=$(gcloud sql databases list -i $server_name --project $project_id --format "value(name)" | gum filter --limit=1)
+	database_name=$(gcloud sql databases list -i $server_name --project $project_id --format "value(name)" | _pick "Select a database...")
 	if [ -z "$database_name" ]; then
 		echo No database selected
 		return
 	fi
 
-	bucket_name=$(gcloud storage ls --project=$project_id | grep mssql-backup | gum filter --limit=1)
+	bucket_name=$(gcloud storage ls --project=$project_id | grep mssql-backup | _pick "Select a backup bucket...")
 	if [ -z "$bucket_name" ]; then
 		echo No bucket selected
 		return
@@ -1191,7 +1222,7 @@ gcp_sql_backup_list() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	server_name=$(gcloud sql instances list --project $project_id --format "value(name)" | gum filter --limit=1)
+	server_name=$(gcloud sql instances list --project $project_id --format "value(name)" | _pick "Select a Cloud SQL instance...")
 	if [ -z "$server_name" ]; then
 		echo No SQL server selected
 		return
@@ -1215,7 +1246,7 @@ gcp_sql_backup_create() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	server_name=$(gcloud sql instances list --project $project_id --format "value(name)" | gum filter --limit=1)
+	server_name=$(gcloud sql instances list --project $project_id --format "value(name)" | _pick "Select a Cloud SQL instance...")
 	if [ -z "$server_name" ]; then
 		echo No SQL server selected
 		return
@@ -1239,7 +1270,7 @@ gcp_sql_user_list() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	server_name=$(gcloud sql instances list --project $project_id --format "value(name)" | gum filter --limit=1)
+	server_name=$(gcloud sql instances list --project $project_id --format "value(name)" | _pick "Select a Cloud SQL instance...")
 	if [ -z "$server_name" ]; then
 		echo No SQL server selected
 		return
@@ -1263,7 +1294,7 @@ gcp_sql_user_create() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	server_name=$(gcloud sql instances list --project $project_id --format "value(name)" | gum filter --limit=1)
+	server_name=$(gcloud sql instances list --project $project_id --format "value(name)" | _pick "Select a Cloud SQL instance...")
 	if [ -z "$server_name" ]; then
 		echo No SQL server selected
 		return
@@ -1299,13 +1330,13 @@ gcp_sql_user_delete() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	server_name=$(gcloud sql instances list --project $project_id --format "value(name)" | gum filter --limit=1)
+	server_name=$(gcloud sql instances list --project $project_id --format "value(name)" | _pick "Select a Cloud SQL instance...")
 	if [ -z "$server_name" ]; then
 		echo No SQL server selected
 		return
 	fi
 
-	selected_user=$(gcloud sql users list --project $project_id --instance $server_name --format "value(name)" | gum filter --limit=1)
+	selected_user=$(gcloud sql users list --project $project_id --instance $server_name --format "value(name)" | _pick "Select a user...")
 	if [ -z "$selected_user" ]; then
 		echo No user selected
 		return
@@ -1329,13 +1360,13 @@ gcp_sql_user_set_password() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	server_name=$(gcloud sql instances list --project $project_id --format "value(name)" | gum filter --limit=1)
+	server_name=$(gcloud sql instances list --project $project_id --format "value(name)" | _pick "Select a Cloud SQL instance...")
 	if [ -z "$server_name" ]; then
 		echo No SQL server selected
 		return
 	fi
 
-	selected_user=$(gcloud sql users list --project $project_id --instance $server_name --format "value(name)" | gum filter --limit=1)
+	selected_user=$(gcloud sql users list --project $project_id --instance $server_name --format "value(name)" | _pick "Select a user...")
 	if [ -z "$selected_user" ]; then
 		echo No user selected
 		return
@@ -1365,7 +1396,7 @@ gcp_sql_deletion_protection_enable() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	server_name=$(gcloud sql instances list --project $project_id --format "value(name)" | gum filter --limit=1)
+	server_name=$(gcloud sql instances list --project $project_id --format "value(name)" | _pick "Select a Cloud SQL instance...")
 	if [ -z "$server_name" ]; then
 		echo No SQL server selected
 		return
@@ -1389,7 +1420,7 @@ gcp_sql_deletion_protection_disable() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	server_name=$(gcloud sql instances list --project $project_id --format "value(name)" | gum filter --limit=1)
+	server_name=$(gcloud sql instances list --project $project_id --format "value(name)" | _pick "Select a Cloud SQL instance...")
 	if [ -z "$server_name" ]; then
 		echo No SQL server selected
 		return
@@ -1413,7 +1444,7 @@ gcp_sql_operation_list() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	server_name=$(gcloud sql instances list --project $project_id --format "value(name)" | gum filter --limit=1)
+	server_name=$(gcloud sql instances list --project $project_id --format "value(name)" | _pick "Select a Cloud SQL instance...")
 	if [ -z "$server_name" ]; then
 		echo No SQL server selected
 		return
@@ -1437,13 +1468,13 @@ gcp_sql_operation_wait() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	server_name=$(gcloud sql instances list --project $project_id --format "value(name)" | gum filter --limit=1)
+	server_name=$(gcloud sql instances list --project $project_id --format "value(name)" | _pick "Select a Cloud SQL instance...")
 	if [ -z "$server_name" ]; then
 		echo No SQL server selected
 		return
 	fi
 
-	operation_name=$(gcloud sql operations list --project $project_id --instance $server_name --format "value(name)" | gum filter --limit=1)
+	operation_name=$(gcloud sql operations list --project $project_id --instance $server_name --format "value(name)" | _pick "Select an operation...")
 	if [ -z "$operation_name" ]; then
 		echo No operation selected
 		return
@@ -1471,7 +1502,7 @@ gcp_sql_latest_recovery_time() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-  server_name=$(gcloud sql instances list --project $project_id --format "value(name)" | gum filter --limit=1)
+  server_name=$(gcloud sql instances list --project $project_id --format "value(name)" | _pick "Select a Cloud SQL instance...")
   if [ -z "$server_name" ]; then
     echo No SQL server selected
     return
@@ -1495,7 +1526,7 @@ gcp_sql_shrinkable() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-  server_name=$(gcloud sql instances list --project $project_id --format "value(name)" | gum filter --limit=1)
+  server_name=$(gcloud sql instances list --project $project_id --format "value(name)" | _pick "Select a Cloud SQL instance...")
   if [ -z "$server_name" ]; then
     echo No SQL server selected
     return
@@ -1519,7 +1550,7 @@ gcp_sql_shrink() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-  server_name=$(gcloud sql instances list --project $project_id --format "value(name)" | gum filter --limit=1)
+  server_name=$(gcloud sql instances list --project $project_id --format "value(name)" | _pick "Select a Cloud SQL instance...")
   if [ -z "$server_name" ]; then
     echo No SQL server selected
     return
@@ -1549,7 +1580,7 @@ gcp_sql_stop() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	server_name=$(gcloud sql instances list --project $project_id --filter "state=RUNNABLE" --format "value(name)" | gum filter --limit=1)
+	server_name=$(gcloud sql instances list --project $project_id --filter "state=RUNNABLE" --format "value(name)" | _pick "Select a Cloud SQL instance...")
 	if [ -z "$server_name" ]; then
 		echo No SQL server selected
 		return
@@ -1573,7 +1604,7 @@ gcp_sql_start() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	server_name=$(gcloud sql instances list --project $project_id --filter "state!=RUNNABLE" --format "value(name)" | gum filter --limit=1)
+	server_name=$(gcloud sql instances list --project $project_id --filter "state!=RUNNABLE" --format "value(name)" | _pick "Select a Cloud SQL instance...")
 	if [ -z "$server_name" ]; then
 		echo No SQL server selected
 		return
@@ -1615,7 +1646,7 @@ gcp_kub_get_credentials() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	cluster_name=$(gcloud container clusters list --project $project_id --format "value(name)" | gum filter --limit=1)
+	cluster_name=$(gcloud container clusters list --project $project_id --format "value(name)" | _pick "Select a GKE cluster...")
 	if [ -z "$cluster_name" ]; then
 		echo No cluster selected
 		return
@@ -1662,7 +1693,7 @@ gcp_kub_authorized_ip_addresses_list() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	server_name=$(gcloud container clusters list --project $project_id --format "value(name)" | gum filter --limit=1)
+	server_name=$(gcloud container clusters list --project $project_id --format "value(name)" | _pick "Select a GKE cluster...")
 	if [ -z "$server_name" ]; then
 		echo No cluster selected
 		return
@@ -1694,7 +1725,7 @@ gcp_kub_authorized_ip_addresses_add() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	server_name=$(gcloud container clusters list --project $project_id --format "value(name)" | gum filter --limit=1)
+	server_name=$(gcloud container clusters list --project $project_id --format "value(name)" | _pick "Select a GKE cluster...")
 	if [ -z "$server_name" ]; then
 		echo No cluster selected
 		return
@@ -1748,13 +1779,13 @@ gcp_kub_authorized_ip_addresses_update() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	server_name=$(gcloud container clusters list --project $project_id --format "value(name)" | gum filter --limit=1)
+	server_name=$(gcloud container clusters list --project $project_id --format "value(name)" | _pick "Select a GKE cluster...")
 	if [ -z "$server_name" ]; then
 		echo No cluster selected
 		return
 	fi
 
-	rule_name=$(gcloud container clusters describe $server_name --project $project_id --format json | jq -r '.masterAuthorizedNetworksConfig.cidrBlocks[] | .displayName' | gum filter --limit=1)
+	rule_name=$(gcloud container clusters describe $server_name --project $project_id --format json | jq -r '.masterAuthorizedNetworksConfig.cidrBlocks[] | .displayName' | _pick "Select an authorized network...")
 	if [ -z "$rule_name" ]; then
 		echo No rule selected
 		return
@@ -1803,13 +1834,13 @@ gcp_kub_authorized_ip_addresses_delete() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	server_name=$(gcloud container clusters list --project $project_id --format "value(name)" | gum filter --limit=1)
+	server_name=$(gcloud container clusters list --project $project_id --format "value(name)" | _pick "Select a GKE cluster...")
 	if [ -z "$server_name" ]; then
 		echo No cluster selected
 		return
 	fi
 
-	rule_name=$(gcloud container clusters describe $server_name --project $project_id --format json | jq -r '.masterAuthorizedNetworksConfig.cidrBlocks[] | .displayName' | gum filter --limit=1)
+	rule_name=$(gcloud container clusters describe $server_name --project $project_id --format json | jq -r '.masterAuthorizedNetworksConfig.cidrBlocks[] | .displayName' | _pick "Select an authorized network...")
 	if [ -z "$rule_name" ]; then
 		echo No rule selected
 		return
@@ -1844,7 +1875,7 @@ function gcp_kub_node_pools_list() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	cluster_name=$(gcloud container clusters list --project $project_id --format "value(name)" | gum filter --limit=1)
+	cluster_name=$(gcloud container clusters list --project $project_id --format "value(name)" | _pick "Select a GKE cluster...")
 	if [ -z "$cluster_name" ]; then
 		echo "No cluster selected"
 		return
@@ -1886,13 +1917,13 @@ function gcp_kub_cgroup() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-  cluster_name=$(gcloud container clusters list --project $project_id --format "value(name)" | gum filter --limit=1)
+  cluster_name=$(gcloud container clusters list --project $project_id --format "value(name)" | _pick "Select a GKE cluster...")
   if [ -z "$cluster_name" ]; then
     echo No cluster selected
     return
   fi
 
-  node_pool_name=$(gcloud container node-pools list --project $project_id --cluster $cluster_name --format "value(name)" | gum filter --limit=1)
+  node_pool_name=$(gcloud container node-pools list --project $project_id --cluster $cluster_name --format "value(name)" | _pick "Select a node pool...")
   if [ -z "$node_pool_name" ]; then
     echo No node pool selected
     return
@@ -2002,7 +2033,7 @@ function gcp_vpc_firewall_rule_describe {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	rule_name=$(gcloud compute firewall-rules list --project $project_id --format "value(name)" | gum filter --limit=1)
+	rule_name=$(gcloud compute firewall-rules list --project $project_id --format "value(name)" | _pick "Select a firewall rule...")
 	if [ -z "$rule_name" ]; then
 		echo No rule selected
 		return
@@ -2030,7 +2061,7 @@ function gcp_vpc_firewall_rule_disable() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	rule_name=$(gcloud compute firewall-rules list --project $project_id --format "value(name)" | gum filter --limit=1)
+	rule_name=$(gcloud compute firewall-rules list --project $project_id --format "value(name)" | _pick "Select a firewall rule...")
 	if [ -z "$rule_name" ]; then
 		echo No rule selected
 		return
@@ -2058,7 +2089,7 @@ function gcp_vpc_firewall_rule_enable() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	rule_name=$(gcloud compute firewall-rules list --project $project_id --format "value(name)" | gum filter --limit=1)
+	rule_name=$(gcloud compute firewall-rules list --project $project_id --format "value(name)" | _pick "Select a firewall rule...")
 	if [ -z "$rule_name" ]; then
 		echo No rule selected
 		return
@@ -2086,13 +2117,13 @@ function gcp_vpc_firewall_rule_create() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	network_name=$(gcloud compute networks list --project $project_id --format "value(name)" | gum filter --limit=1)
+	network_name=$(gcloud compute networks list --project $project_id --format "value(name)" | _pick "Select a VPC network...")
 	if [ -z "$network_name" ]; then
 		echo No network selected
 		return
 	fi
 
-	direction=$(gum choose "INGRESS" "EGRESS")
+	direction=$(printf '%s\n' INGRESS EGRESS | _pick "Select a direction...")
 
 	source_range=$(gum input --header="Enter source IP range" --value="0.0.0.0/0")
 	if [ -z "$source_range" ]; then
@@ -2100,7 +2131,7 @@ function gcp_vpc_firewall_rule_create() {
 		return
 	fi
 
-	target_tags=$(gcloud compute instances list --project $project_id --format json | jq -r '.[] | .tags | select(.items | length>0) | .items[]' | gum filter --placeholder="Select target tags" --limit=1)
+	target_tags=$(gcloud compute instances list --project $project_id --format json | jq -r '.[] | .tags | select(.items | length>0) | .items[]' | _pick "Select a target tag...")
 	if [ -z "$target_tags" ]; then
 		echo No target tags selected
 		return
@@ -2140,7 +2171,7 @@ function gcp_vpc_firewall_rule_delete() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	rule_name=$(gcloud compute firewall-rules list --project $project_id --format "value(name)" | gum filter --limit=1)
+	rule_name=$(gcloud compute firewall-rules list --project $project_id --format "value(name)" | _pick "Select a firewall rule...")
 	if [ -z "$rule_name" ]; then
 		echo No rule selected
 		return
@@ -2190,7 +2221,7 @@ function gcp_service_account_key_list() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	sa=$(gcloud iam service-accounts list --project $project_id --format "value(email)" | gum filter --limit=1)
+	sa=$(gcloud iam service-accounts list --project $project_id --format "value(email)" | _pick "Select a service account...")
 	if [ -z "$sa" ]; then
 		echo No service account selected
 		return
@@ -2218,13 +2249,13 @@ function gcp_service_account_key_delete() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	sa=$(gcloud iam service-accounts list --project $project_id --format "value(email)" | gum filter --limit=1)
+	sa=$(gcloud iam service-accounts list --project $project_id --format "value(email)" | _pick "Select a service account...")
 	if [ -z "$sa" ]; then
 		echo No service account selected
 		return
 	fi
 
-	key_id=$(gcloud iam service-accounts keys list --project $project_id --iam-account $sa --format "value(name.basename())" | gum filter --limit=1)
+	key_id=$(gcloud iam service-accounts keys list --project $project_id --iam-account $sa --format "value(name.basename())" | _pick "Select a key...")
 	if [ -z "$key_id" ]; then
 		echo No key selected
 		return
@@ -2252,14 +2283,14 @@ function gcp_service_account_key_create() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	sa=$(gcloud iam service-accounts list --project $project_id --format "value(email)" | gum filter --no-fuzzy --limit=1)
+	sa=$(gcloud iam service-accounts list --project $project_id --format "value(email)" | _pick "Select a service account...")
 	if [ -z "$sa" ]; then
 		echo No service account selected
 		return
 	fi
 
   # select from key type of json or p12
-  key_type=$(gum choose "json" "p12")
+  key_type=$(printf '%s\n' json p12 | _pick "Select a key type...")
   if [ -z "$key_type" ]; then
     echo No key type selected
     return
@@ -2315,7 +2346,7 @@ function gcp_logging_metrics_describe() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	metric=$(gcloud logging metrics list --project $project_id --format "value(name)" | gum filter --limit=1)
+	metric=$(gcloud logging metrics list --project $project_id --format "value(name)" | _pick "Select a metric...")
 	if [ -z "$metric" ]; then
 		echo No metric selected
 		return
@@ -2384,7 +2415,7 @@ function gcp_logging_metrics_delete() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	metrics=$(gcloud logging metrics list --project $project_id --format "value(name)" | gum filter --no-limit)
+	metrics=$(gcloud logging metrics list --project $project_id --format "value(name)" | _pick --multi "Select metrics to delete...")
 	if [ -z "$metrics" ]; then
 		echo No metric selected
 		return
@@ -2415,9 +2446,8 @@ function gcp_logging_alert_channel_list() {
 	_gcp_account_project_select || return
 
 	gcloud beta monitoring channels list --project $project_id --format json \
-		| jq -r '.[] | .displayName + "," + .labels.channel_name + "," + .name' \
-		| gum table -c "Name,Slack Channel,ID" -w "30,30,100" \
-		| awk -F ',' '{print $3}'
+		| jq -r '.[] | [.name, .displayName, .labels.channel_name // ""] | join("\t")' \
+		| _pick "Select a notification channel..."
 }
 
 gcp_logging_alert_list() {
@@ -2464,7 +2494,7 @@ gcp_logging_alert_describe() {
 
 	policy=$(gcloud alpha monitoring policies list --project $project_id --format json \
 		| jq -r '.[] | .displayName' \
-		| gum filter --limit=1)
+		| _pick "Select an alert policy...")
 
 	gcloud alpha monitoring policies list --project $project_id --format json \
 		| jq '.[] | select(.displayName == "'$policy'")'
@@ -2490,10 +2520,14 @@ gcp_logging_alert_delete() {
 	_gcp_account_project_select || return
 
 	policy=$(gcloud alpha monitoring policies list --project $project_id --format json \
-		| jq -r '.[] | .displayName + "," + .name' \
-		| gum filter --limit=1)
+		| jq -r '.[] | .name + "\t" + .displayName' \
+		| _pick "Select an alert policy...")
+	if [ -z "$policy" ]; then
+		echo No policy selected
+		return
+	fi
 
-	gcloud alpha monitoring policies delete --project $project_id $(echo $policy | awk -F ',' '{print $2}')
+	gcloud alpha monitoring policies delete --project $project_id $policy
 }
 
 gcp_logging_read() {
@@ -2560,18 +2594,17 @@ gcp_dashboard_dump() {
 		return
 	fi
 
-	local project_id name id
+	local project_id id
 
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-  name=$(gcloud monitoring dashboards list --project $project_id --format "csv(displayName,name)" | gum filter --limit=1)
-	if [ -z "$name" ]; then
+  id=$(gcloud monitoring dashboards list --project $project_id --format json | jq -r '.[] | .name + "	" + .displayName' | _pick "Select a dashboard...")
+	if [ -z "$id" ]; then
 		echo No dashboard selected
 		return
 	fi
 
-	id=$(echo $name | awk -F ',' '{print $2}')
   gcloud monitoring dashboards describe --project $project_id --format "json(etag,dashboardFilters,displayName,mosaicLayout)" $id
 }
 
@@ -2589,20 +2622,19 @@ gcp_dashboard_edit() {
 		return
 	fi
 
-	local project_id name original_file updated_file id
+	local project_id original_file updated_file id
 
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	name=$(gcloud monitoring dashboards list --project $project_id --format json | jq -r '.[] | .displayName + "," + .name' | gum filter --limit=1)
-	if [ -z "$name" ]; then
+	id=$(gcloud monitoring dashboards list --project $project_id --format json | jq -r '.[] | .name + "	" + .displayName' | _pick "Select a dashboard...")
+	if [ -z "$id" ]; then
 		echo No dashboard selected
 		return
 	fi
 
 	original_file=$(mktemp).json
 	updated_file=$(mktemp).json
-	id=$(echo $name | awk -F ',' '{print $2}')
 	gcloud monitoring dashboards describe --project $project_id --format json $id | jq '{ etag: .etag, dashboardFilters: .dashboardFilters, displayName: .displayName, mosaicLayout: .mosaicLayout }' > $original_file
 	cp -f $original_file $updated_file
 	$EDITOR $updated_file
@@ -2627,25 +2659,24 @@ gcp_dashboard_clone() {
 		return
 	fi
 
-	local project_id name original_file id clone_project_id
+	local project_id original_file id clone_project_id
 
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	name=$(gcloud monitoring dashboards list --project $project_id --format json | jq -r '.[] | .displayName + "," + .name' | gum filter --limit=1)
-	if [ -z "$name" ]; then
+	id=$(gcloud monitoring dashboards list --project $project_id --format json | jq -r '.[] | .name + "	" + .displayName' | _pick "Select a dashboard...")
+	if [ -z "$id" ]; then
 		echo No dashboard selected
 		return
 	fi
 
-  clone_project_id=$(gcloud projects list --format "value(project_id)" | gum filter --limit=1 --select-if-one --header="Select project to clone to")
+  clone_project_id=$(gcloud projects list --format "value(project_id)" | _pick --select-if-one "Select project to clone to...")
 	if [ -z "$clone_project_id" ]; then
 		echo No project selected
 		return
 	fi
 
 	original_file=$(mktemp).json
-	id=$(echo $name | awk -F ',' '{print $2}')
 	gcloud monitoring dashboards describe --project $project_id --format json $id \
 		| jq 'del(.name) | del(.etag)' \
 		> $original_file
@@ -2667,18 +2698,17 @@ gcp_dashboard_delete() {
 		return
 	fi
 
-	local project_id name id
+	local project_id id
 
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	name=$(gcloud monitoring dashboards list --project $project_id --format json | jq -r '.[] | .displayName + "," + .name' | gum filter --limit=1)
-	if [ -z "$name" ]; then
+	id=$(gcloud monitoring dashboards list --project $project_id --format json | jq -r '.[] | .name + "	" + .displayName' | _pick "Select a dashboard...")
+	if [ -z "$id" ]; then
 		echo No dashboard selected
 		return
 	fi
 
-	id=$(echo $name | awk -F ',' '{print $2}')
 	gcloud monitoring dashboards delete --project $project_id $id
 }
 
@@ -2786,7 +2816,7 @@ gcp_vm_commitment_describe() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	commitment_id=$(gcloud compute commitments list --project $project_id --format "value(name)" | gum filter --limit=1)
+	commitment_id=$(gcloud compute commitments list --project $project_id --format "value(name)" | _pick "Select a commitment...")
 	if [ -z "$commitment_id" ]; then
 		echo No commitment selected
 		return
@@ -2820,7 +2850,7 @@ gcp_nat_router_describe() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	router_id=$(gcloud compute routers list --project $project_id --format "value(name)" | gum filter --limit=1)
+	router_id=$(gcloud compute routers list --project $project_id --format "value(name)" | _pick "Select a router...")
 	if [ -z "$router_id" ]; then
 		echo No router selected
 		return
@@ -2840,7 +2870,7 @@ gcp_nat_router_nats_list() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	router_id=$(gcloud compute routers list --project $project_id --format "value(name)" | gum filter --limit=1)
+	router_id=$(gcloud compute routers list --project $project_id --format "value(name)" | _pick "Select a router...")
 	if [ -z "$router_id" ]; then
 		echo No router selected
 		return
@@ -2896,7 +2926,7 @@ gcp_secrets_update() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	secret_name=$(gcloud secrets list --project $project_id --format "value(name.basename())" | gum filter --limit=1)
+	secret_name=$(gcloud secrets list --project $project_id --format "value(name.basename())" | _pick "Select a secret...")
 	if [ -z "$secret_name" ]; then
 		echo No secret selected
 		return
@@ -2930,7 +2960,7 @@ gcp_secrets_update_single_line() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	secret_name=$(gcloud secrets list --project $project_id --format "value(name.basename())" | gum filter --limit=1)
+	secret_name=$(gcloud secrets list --project $project_id --format "value(name.basename())" | _pick "Select a secret...")
 	if [ -z "$secret_name" ]; then
 		echo No secret selected
 		return
@@ -2961,19 +2991,19 @@ gcp_secrets_diff() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	secret_name=$(gcloud secrets list --project $project_id --format "value(name.basename())" | gum filter --limit=1)
+	secret_name=$(gcloud secrets list --project $project_id --format "value(name.basename())" | _pick "Select a secret...")
 	if [ -z "$secret_name" ]; then
 		echo No secret selected
 		return
 	fi
 
-	base_version=$(gcloud secrets versions list $secret_name --project $project_id --format "value(name.basename())" | gum filter --limit=1)
+	base_version=$(gcloud secrets versions list $secret_name --project $project_id --format "value(name.basename())" | _pick "Select the base version...")
 	if [ -z "$base_version" ]; then
 		echo No base version selected
 		return
 	fi
 
-	new_version=$(gcloud secrets versions list $secret_name --project $project_id --format "value(name.basename())" | gum filter --limit=1)
+	new_version=$(gcloud secrets versions list $secret_name --project $project_id --format "value(name.basename())" | _pick "Select the new version...")
 	if [ -z "$new_version" ]; then
 		echo No new version selected
 		return
@@ -3019,7 +3049,7 @@ gcp_secrets_dump() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	secret_name=$(gcloud secrets list --project $project_id --format "value(name.basename())" | gum filter --limit=1)
+	secret_name=$(gcloud secrets list --project $project_id --format "value(name.basename())" | _pick "Select a secret...")
 	if [ -z "$secret_name" ]; then
 		echo No secret selected
 		return
@@ -3064,7 +3094,7 @@ gcp_secrets_dump_ending_indicator() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	secret_name=$(gcloud secrets list --project $project_id --format "value(name.basename())" | gum filter --limit=1)
+	secret_name=$(gcloud secrets list --project $project_id --format "value(name.basename())" | _pick "Select a secret...")
 	if [ -z "$secret_name" ]; then
 		echo No secret selected
 		return
@@ -3090,7 +3120,7 @@ gcp_secrets_iam_bindings_list() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	secret_name=$(gcloud secrets list --project $project_id --format "value(name.basename())" | gum filter --limit=1)
+	secret_name=$(gcloud secrets list --project $project_id --format "value(name.basename())" | _pick "Select a secret...")
 	if [ -z "$secret_name" ]; then
 		echo No secret selected
 		return
@@ -3136,7 +3166,7 @@ gcp_pubsub_topic_describe() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	topic_name=$(gcloud pubsub topics list --project $project_id --format "value(name.basename())" | gum filter --limit=1)
+	topic_name=$(gcloud pubsub topics list --project $project_id --format "value(name.basename())" | _pick "Select a topic...")
 	if [ -z "$topic_name" ]; then
 		echo No topic selected
 		return
@@ -3182,7 +3212,7 @@ gcp_pubsub_subscription_describe() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	subscription_name=$(gcloud pubsub subscriptions list --project $project_id --format "value(name.basename())" | gum filter --limit=1)
+	subscription_name=$(gcloud pubsub subscriptions list --project $project_id --format "value(name.basename())" | _pick "Select a subscription...")
 	if [ "${subscription_name}" == "" ]; then
 		echo No subscription selected
 		return
@@ -3208,7 +3238,7 @@ gcp_pubsub_subscription_pull() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	subscription_name=$(gcloud pubsub subscriptions list --project $project_id --format "value(name.basename())" | gum filter --limit=1)
+	subscription_name=$(gcloud pubsub subscriptions list --project $project_id --format "value(name.basename())" | _pick "Select a subscription...")
 	if [ "${subscription_name}" == "" ]; then
 		echo No subscription selected
 		return
@@ -3260,13 +3290,13 @@ gcp_scc_findings_list() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	severity=$(gum choose --header "Select severity" "CRITICAL" "HIGH" "MEDIUM" "LOW" "ANY")
+	severity=$(printf '%s\n' CRITICAL HIGH MEDIUM LOW ANY | _pick "Select severity...")
 	if [ -z "$severity" ]; then
 		echo No severity selected
 		return
 	fi
 
-	state=$(gum choose --header "Select finding state" "ACTIVE" "INACTIVE" "ANY")
+	state=$(printf '%s\n' ACTIVE INACTIVE ANY | _pick "Select finding state...")
 	if [ -z "$state" ]; then
 		echo No state selected
 		return
@@ -3309,18 +3339,18 @@ gcp_scc_cve_list() {
 		return
 	fi
 
-	local project_id severity state filter cve_rows selected_row cve_id cve_filter
+	local project_id severity state filter cve_rows cve_id cve_filter
 
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	severity=$(gum choose --header "Select severity" "CRITICAL" "HIGH" "MEDIUM" "LOW" "ANY")
+	severity=$(printf '%s\n' CRITICAL HIGH MEDIUM LOW ANY | _pick "Select severity...")
 	if [ -z "$severity" ]; then
 		echo No severity selected
 		return
 	fi
 
-	state=$(gum choose --header "Select finding state" "ACTIVE" "INACTIVE" "ANY")
+	state=$(printf '%s\n' ACTIVE INACTIVE ANY | _pick "Select finding state...")
 	if [ -z "$state" ]; then
 		echo No state selected
 		return
@@ -3353,12 +3383,10 @@ gcp_scc_cve_list() {
 		return
 	fi
 
-	selected_row=$(echo "$cve_rows" | awk -F, '{printf "%-20s %-10s %-10s %-5s\n", $1, $2, $3, $4}' | gum filter --header "CVE-ID               Severity   State      Count" --limit=1)
-	if [ -z "$selected_row" ]; then
+	cve_id=$(echo "$cve_rows" | awk -F, -v OFS='\t' '{print $1, $2, $3, $4 " findings"}' | _pick "Select a CVE...")
+	if [ -z "$cve_id" ]; then
 		return
 	fi
-
-	cve_id=$(echo "$selected_row" | awk '{print $1}')
 
 	cve_filter="vulnerability.cve.id=\"$cve_id\""
 	if [ -n "$filter" ]; then
@@ -3366,20 +3394,17 @@ gcp_scc_cve_list() {
 	fi
 
 	echo "Findings for $cve_id:"
-	local findings_json selected_finding finding_name
+	local findings_json finding_name
 
 	findings_json=$(gcloud scc findings list projects/$project_id --source=- --format json --filter "$cve_filter" \
 		| jq -r 'sort_by(.finding.eventTime) | reverse')
 
-	selected_finding=$(echo "$findings_json" \
-		| jq -r '.[] | .finding.name + "," + .finding.severity + "," + .finding.state + "," + .finding.eventTime + "," + ([ .finding.kubernetes.objects[]? | .ns + "/" + .name ] | join("|")) + "," + .finding.category + "," + .finding.resourceName' \
-		| awk -F, '{printf "%-80s %-10s %-10s %-25s %-40s %-40s %-60s\n", $1, $2, $3, $4, $5, $6, $7}' \
-		| gum filter --header "$(printf '%-80s %-10s %-10s %-25s %-40s %-40s %-60s' ID Severity State EventTime Objects Category Resource)" --limit=1)
-	if [ -z "$selected_finding" ]; then
+	finding_name=$(echo "$findings_json" \
+		| jq -r '.[] | [.finding.name, .finding.severity, .finding.state, .finding.eventTime, ([ .finding.kubernetes.objects[]? | .ns + "/" + .name ] | join("|")), .finding.category, .finding.resourceName] | map(. // "") | join("\t")' \
+		| _pick "Select a finding...")
+	if [ -z "$finding_name" ]; then
 		return
 	fi
-
-	finding_name=$(echo "$selected_finding" | awk '{print $1}')
 
 	echo "$findings_json" | jq -r --arg name "$finding_name" '
 		.[] | select(.finding.name == $name) | .finding |
@@ -3429,16 +3454,15 @@ gcp_scc_findings_mark_as_inactive() {
 
 	selected=$(gcloud scc findings list projects/$project_id --source=- --format json \
 		--filter 'state="ACTIVE"' \
-		| jq -r '.[] | .finding.name + "," + .finding.severity + "," + .finding.category + "," + .finding.resourceName' \
-		| gum filter --no-limit --header "Select findings to mark as inactive...")
+		| jq -r '.[] | [.finding.name, .finding.severity, .finding.category, .finding.resourceName] | map(. // "") | join("\t")' \
+		| _pick --multi "Select findings to mark as inactive...")
 	if [ -z "$selected" ]; then
 		echo No finding selected
 		return
 	fi
 
-	echo "$selected" | while IFS= read -r line; do
-		finding_name=$(echo $line | awk -F, '{print $1}')
-		gcloud scc findings update $finding_name --state INACTIVE
+	echo "$selected" | while IFS= read -r finding_name; do
+		gcloud scc findings update "$finding_name" --state INACTIVE
 	done
 }
 
@@ -3463,16 +3487,15 @@ gcp_scc_findings_mark_as_active() {
 
 	selected=$(gcloud scc findings list projects/$project_id --source=- --format json \
 		--filter 'state="INACTIVE"' \
-		| jq -r '.[] | .finding.name + "," + .finding.severity + "," + .finding.category + "," + .finding.resourceName' \
-		| gum filter --no-limit --header "Select findings to mark as active...")
+		| jq -r '.[] | [.finding.name, .finding.severity, .finding.category, .finding.resourceName] | map(. // "") | join("\t")' \
+		| _pick --multi "Select findings to mark as active...")
 	if [ -z "$selected" ]; then
 		echo No finding selected
 		return
 	fi
 
-	echo "$selected" | while IFS= read -r line; do
-		finding_name=$(echo $line | awk -F, '{print $1}')
-		gcloud scc findings update $finding_name --state ACTIVE
+	echo "$selected" | while IFS= read -r finding_name; do
+		gcloud scc findings update "$finding_name" --state ACTIVE
 	done
 }
 
@@ -3510,13 +3533,13 @@ gcp_sql_migration_connection_profile_describe() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	region=$(gcloud compute regions list --format "value(name)" | gum filter --limit=1)
+	region=$(gcloud compute regions list --format "value(name)" | _pick "Select a region...")
 	if [ -z "$region" ]; then
 		echo No region selected
 		return
 	fi
 
-	profile_name=$(gcloud database-migration connection-profiles list --project $project_id --region $region --format "value(name.basename())" | gum filter --limit=1)
+	profile_name=$(gcloud database-migration connection-profiles list --project $project_id --region $region --format "value(name.basename())" | _pick "Select a connection profile...")
 	if [ -z "$profile_name" ]; then
 		echo No connection profile selected
 		return
@@ -3540,13 +3563,13 @@ gcp_sql_migration_connection_profile_delete() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	region=$(gcloud compute regions list --format "value(name)" | gum filter --limit=1)
+	region=$(gcloud compute regions list --format "value(name)" | _pick "Select a region...")
 	if [ -z "$region" ]; then
 		echo No region selected
 		return
 	fi
 
-	profile_name=$(gcloud database-migration connection-profiles list --project $project_id --region $region --format "value(name.basename())" | gum filter --limit=1)
+	profile_name=$(gcloud database-migration connection-profiles list --project $project_id --region $region --format "value(name.basename())" | _pick "Select a connection profile...")
 	if [ -z "$profile_name" ]; then
 		echo No connection profile selected
 		return
@@ -3570,7 +3593,7 @@ gcp_sql_migration_job_list() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	region=$(gcloud compute regions list --format "value(name)" | gum filter --limit=1)
+	region=$(gcloud compute regions list --format "value(name)" | _pick "Select a region...")
 	if [ -z "$region" ]; then
 		echo No region selected
 		return
@@ -3595,13 +3618,13 @@ gcp_sql_migration_job_describe() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	region=$(gcloud compute regions list --format "value(name)" | gum filter --limit=1)
+	region=$(gcloud compute regions list --format "value(name)" | _pick "Select a region...")
 	if [ -z "$region" ]; then
 		echo No region selected
 		return
 	fi
 
-	job_name=$(gcloud database-migration migration-jobs list --project $project_id --region $region --format "value(name.basename())" | gum filter --limit=1)
+	job_name=$(gcloud database-migration migration-jobs list --project $project_id --region $region --format "value(name.basename())" | _pick "Select a migration job...")
 	if [ -z "$job_name" ]; then
 		echo No migration job selected
 		return
@@ -3625,13 +3648,13 @@ gcp_sql_migration_job_delete() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	region=$(gcloud compute regions list --format "value(name)" | gum filter --limit=1)
+	region=$(gcloud compute regions list --format "value(name)" | _pick "Select a region...")
 	if [ -z "$region" ]; then
 		echo No region selected
 		return
 	fi
 
-	job_name=$(gcloud database-migration migration-jobs list --project $project_id --region $region --format "value(name.basename())" | gum filter --limit=1)
+	job_name=$(gcloud database-migration migration-jobs list --project $project_id --region $region --format "value(name.basename())" | _pick "Select a migration job...")
 	if [ -z "$job_name" ]; then
 		echo No migration job selected
 		return
@@ -3655,13 +3678,13 @@ gcp_sql_migration_job_start() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	region=$(gcloud compute regions list --format "value(name)" | gum filter --limit=1)
+	region=$(gcloud compute regions list --format "value(name)" | _pick "Select a region...")
 	if [ -z "$region" ]; then
 		echo No region selected
 		return
 	fi
 
-	job_name=$(gcloud database-migration migration-jobs list --project $project_id --region $region --format "value(name.basename())" | gum filter --limit=1)
+	job_name=$(gcloud database-migration migration-jobs list --project $project_id --region $region --format "value(name.basename())" | _pick "Select a migration job...")
 	if [ -z "$job_name" ]; then
 		echo No migration job selected
 		return
@@ -3685,13 +3708,13 @@ gcp_sql_migration_job_stop() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	region=$(gcloud compute regions list --format "value(name)" | gum filter --limit=1)
+	region=$(gcloud compute regions list --format "value(name)" | _pick "Select a region...")
 	if [ -z "$region" ]; then
 		echo No region selected
 		return
 	fi
 
-	job_name=$(gcloud database-migration migration-jobs list --project $project_id --region $region --format "value(name.basename())" | gum filter --limit=1)
+	job_name=$(gcloud database-migration migration-jobs list --project $project_id --region $region --format "value(name.basename())" | _pick "Select a migration job...")
 	if [ -z "$job_name" ]; then
 		echo No migration job selected
 		return
@@ -3715,13 +3738,13 @@ gcp_sql_migration_job_promote() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	region=$(gcloud compute regions list --format "value(name)" | gum filter --limit=1)
+	region=$(gcloud compute regions list --format "value(name)" | _pick "Select a region...")
 	if [ -z "$region" ]; then
 		echo No region selected
 		return
 	fi
 
-	job_name=$(gcloud database-migration migration-jobs list --project $project_id --region $region --format "value(name.basename())" | gum filter --limit=1)
+	job_name=$(gcloud database-migration migration-jobs list --project $project_id --region $region --format "value(name.basename())" | _pick "Select a migration job...")
 	if [ -z "$job_name" ]; then
 		echo No migration job selected
 		return
@@ -3752,19 +3775,19 @@ gcp_container_registry_delete_images() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	repository_name=$(gcloud container images list-gcr-usage --project $project_id --format json | jq -r '.[] | .repository' | gum filter --limit=1)
+	repository_name=$(gcloud container images list-gcr-usage --project $project_id --format json | jq -r '.[] | .repository' | _pick "Select a repository...")
 	if [ "${repository_name}" == "" ]; then
 		echo No repository selected
 		return
 	fi
 
-	image_name=$(gcloud container images list --repository $repository_name --project $project_id --format "value(name)" | gum filter --limit=1)
+	image_name=$(gcloud container images list --repository $repository_name --project $project_id --format "value(name)" | _pick "Select an image...")
 	if [ "${image_name}" == "" ]; then
 		echo No image selected
 		return
 	fi
 
-	gcloud container images list-tags --project $project_id --format json $image_name | jq -r '.[] | .tags[]' | gum filter --no-limit > $tag_names_file
+	gcloud container images list-tags --project $project_id --format json $image_name | jq -r '.[] | .tags[]' | _pick --multi "Select tags to delete..." > $tag_names_file
 
 	cat $tag_names_file | xargs -I {} gcloud container images delete --force-delete-tags --quiet $image_name:{}
 }
@@ -3784,7 +3807,7 @@ gcp_sql_delete() {
 	local -x CLOUDSDK_CORE_ACCOUNT
 	_gcp_account_project_select || return
 
-	server_name=$(gcloud sql instances list --project $project_id --format "value(name)" | gum filter --limit=1)
+	server_name=$(gcloud sql instances list --project $project_id --format "value(name)" | _pick "Select a Cloud SQL instance...")
 	if [ -z "$server_name" ]; then
 		echo No SQL server selected
 		return
@@ -3809,13 +3832,13 @@ gcp_security_cve_list() {
 
   local org_id severity
 
-  org_id=$(gcloud organizations list --format "value(ID)" | gum filter --limit=1)
+  org_id=$(gcloud organizations list --format "value(ID)" | _pick "Select an organization...")
   if [ -z "$org_id" ]; then
     echo No organization selected
     return
   fi
 
-  severity=$(gum choose --header "Select severity" "CRITICAL" "HIGH" "MEDIUM")
+  severity=$(printf '%s\n' CRITICAL HIGH MEDIUM | _pick "Select severity...")
   if [ -z "$severity" ]; then
     echo No severity selected
     return

@@ -7,15 +7,17 @@
 rex.bind("cmd+h", "pane.focus.left")
 rex.bind("shift+cmd+h", "pane.split.left")
 
--- General picker for shell scripts: `rex do pick --args '{"title":..,"items":[..]}' --json`
--- prints the chosen id, or null when cancelled or timed out.
+-- General picker for shell scripts:
+--   rex do pick --args '{"title":..,"items":[..],"multiple":false}' --json
+-- prints the chosen id (a list of ids with multiple), or null when cancelled
+-- or timed out. Items are strings or { id = .., subtitle = .. } tables.
 -- Used by _pick in functions_gcp.
 rex.action({
 	name = "pick",
 	title = "Pick from List…",
-	args = { title = "string", items = "array" },
+	args = { title = "string", items = "array", multiple = "boolean?" },
 	run = function(ctx, args)
-		local id = rex.ui.pick({ title = args.title, items = args.items })
+		local id = rex.ui.pick({ title = args.title, items = args.items, multiple = args.multiple })
 		return id
 	end,
 })
