@@ -1,0 +1,33 @@
+#!/bin/bash
+
+# Applies the Rex app settings that init.lua cannot hold (imported from
+# config/ghostty/config).
+# Usage: rex_apply_settings
+# Dependencies: rex, jq
+# Description: Sets the terminal font, the fallback font (CJK) and copy on
+#              selection in the Rex app given by REX_CLIENT, or in the first
+#              connected Rex app client.
+function rex_apply_settings() {
+	if [ -z "$(which rex)" ]; then
+		echo "rex has not been installed"
+		return 1
+	fi
+
+	if [ -z "$(which jq)" ]; then
+		echo "jq has not been installed"
+		return 1
+	fi
+
+	local client="${REX_CLIENT}"
+	if [ -z "${client}" ]; then
+		client=$(rex client ls --json | jq -r '[.clients[] | select(.info.kind == "app")][0].client_id // empty')
+	fi
+	if [ -z "${client}" ]; then
+		echo "no Rex app client is connected"
+		return 1
+	fi
+
+	rex -C "${client}" "do" client.setting.terminal.typography.font value="ComicShannsMono Nerd Font Mono" || return 1
+	rex -C "${client}" "do" client.setting.terminal.advanced_fonts.fallback_fonts value="Osaka" || return 1
+	rex -C "${client}" "do" client.setting.terminal.selection.copy_on_select value=true || return 1
+}
