@@ -130,6 +130,13 @@ if [ "${gnupg_SSH_AUTH_SOCK_by:-0}" -ne $$ ]; then
 		export SSH_AUTH_SOCK
 	fi
 fi
+# On a remote host (e.g. vm), a Rex terminal's agent link dangles when no
+# `rex forward ssh-agent` runs; use the agent socket forwarded by the Rex
+# SSH tunnel (RemoteForward of vm-rex) instead.
+if [[ -n "$SSH_AUTH_SOCK" && ! -S "$SSH_AUTH_SOCK" && -S "/run/user/$(id -u)/gnupg/S.gpg-agent.ssh" ]]; then
+	SSH_AUTH_SOCK="/run/user/$(id -u)/gnupg/S.gpg-agent.ssh"
+	export SSH_AUTH_SOCK
+fi
 
 # Case-insensitive globbing (used in pathname expansion)
 shopt -s nocaseglob
