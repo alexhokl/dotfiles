@@ -42,8 +42,13 @@ export PATH="/usr/local/opt/gnu-getopt/bin:${PATH}"
 # add mysql
 export PATH="/opt/homebrew/opt/mysql-client/bin:${PATH}"
 
-# add ruby gems path
-export PATH="${HOME}/.gem/ruby/3.2.0/bin:${PATH}"
+# add ruby gems paths: user installs of the system ruby (~/.gem/ruby/<version>,
+# or ~/.local/share/gem/ruby/<version> as RubyGems uses on Arch), one directory
+# per Ruby version, so the path follows Ruby upgrades
+for _GEM_BIN in "${HOME}"/.gem/ruby/*/bin "${HOME}"/.local/share/gem/ruby/*/bin; do
+  [ -d "${_GEM_BIN}" ] && export PATH="${_GEM_BIN}:${PATH}"
+done
+unset _GEM_BIN
 
 # add dotnet tools path
 export PATH="${HOME}/.dotnet/tools:${PATH}"
