@@ -63,5 +63,6 @@
   "awaySummaryEnabled": false,
   "autoMemoryEnabled": false,
   "autoDreamEnabled": false,
-  "skipWorkflowUsageWarning": true
+  "skipWorkflowUsageWarning": true,
+  "cleanupPeriodDays": 1
 }
