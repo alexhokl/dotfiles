@@ -21,3 +21,24 @@ rex.action({
 		return id
 	end,
 })
+
+-- New session that asks for its name first (instead of a random label such
+-- as quiet-meadow). Bound to cmd+n (replaces session.new) and alt+cmd+n
+-- (replaces session.new.on_host).
+rex.action({
+	name = "session_new_named",
+	title = "New Named Session…",
+	run = function(ctx, args)
+		local name = rex.ui.input({ title = "New session", placeholder = "session name", confirm = "Create session" })
+		if name == nil then return end -- cancelled or timed out
+		name = name:match("^%s*(.-)%s*$")
+		local res, err = rex.call("session.create", {
+			label = name ~= "" and name or nil, -- empty: server picks a name
+			initial_windows = { { layout = { block = { flavor = "com.superlogical.terminal.shell" } } } },
+		})
+		if not res then error(err) end
+		rex.client.queue("session.select", { session_id = res.session_id }) -- switch the app to it
+	end,
+})
+rex.bind("cmd+n", "session_new_named")
+rex.bind("alt+cmd+n", "session_new_named")
