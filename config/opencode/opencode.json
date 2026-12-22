@@ -41,6 +41,9 @@
         },
         "flint:40b": {
           "name": "flint"
+        },
+        "muse-glimmer-1.5:30b": {
+          "name": "muse-glimmer-1.5"
         }
       },
       "name": "Ollama",
