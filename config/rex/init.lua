@@ -95,3 +95,60 @@ rex.action({
 
 rex.bind("cmd+n", "session_new_named")
 rex.bind("alt+cmd+n", "session_new_named_on_host")
+
+-- New tabs that ask for their name first. cmd+t replaces client.tab.new.
+
+-- file:///Users/a/b%20c -> /Users/a/b c (OSC 7 reports a URL; others a path).
+local function pwd_to_path(pwd)
+	if pwd == nil or pwd == "" then return nil end
+	local path = pwd:match("^file://[^/]*(/.*)$") or pwd
+	return (path:gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end))
+end
+
+rex.action({
+	name = "tab_new_named",
+	title = "New Named Tab…",
+	run = function(ctx, args)
+		if not ctx.session_id then error("no session to open the tab in") end
+		local name = rex.ui.input({
+			title = "New tab",
+			placeholder = "tab name",
+			confirm = "Create tab",
+		})
+		if name == nil then return end -- cancelled or timed out
+		name = name:match("^%s*(.-)%s*$")
+		-- Start in the focused pane's directory: the one its shell reported
+		-- (OSC 7), else that of its foreground process (bash reports none).
+		local cwd
+		if ctx.block_id then
+			local target = { session_id = ctx.session_id, block_id = ctx.block_id, args = {} }
+			local r = rex.call("com.superlogical.terminal.pwd", target)
+			cwd = r and pwd_to_path(r.pwd)
+			if not cwd then
+				local p = rex.call("com.superlogical.terminal.process", target)
+				cwd = p and p.foreground and p.foreground.cwd
+			end
+		end
+		local res, err = rex.call("session.new_window", {
+			session_id = ctx.session_id,
+			focus = true,
+			window_label = name ~= "" and name or nil, -- empty: default label
+			layout = { block = {
+				flavor = "com.superlogical.terminal.shell",
+				options = cwd and { cwd = cwd } or nil,
+			} },
+		})
+		if not res then error(err) end
+		-- The server makes the window active, but the app keeps showing its
+		-- current tab until asked to show the new one. It ignores the request
+		-- until it has received the new window, a moment after it is created,
+		-- and there is no event to wait for, so wait 0.3 seconds first.
+		rex.exec({ "sleep", "0.3" })
+		rex.client.queue("session.select", {
+			session_id = ctx.session_id,
+			window_id = res.window_id,
+		})
+	end,
+})
+
+rex.bind("cmd+t", "tab_new_named")
