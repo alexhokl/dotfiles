@@ -102,6 +102,16 @@ ctrl_n_shortcuts = true
 history_filter = [
   "^export .*TOKEN=.*",
   "atuin\\s+kv\\s+set\\b",
+  # literal secrets (values starting with $, <, { or ` are references, not secrets)
+  '\b[A-Z0-9_]*(PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|AUTH_?KEY|ACCESS_?KEY)[A-Z0-9_]*=["]?[^$\s"`<{(]{6,}',
+  '--?[a-z-]*(password|client-secret|access-token|auth-key)[ =]["]?[^$\s"`<{>~/-][^\s">]{5,}',
+  '(-u|--user)\s+["]?[^:\s"$/]+:[A-Za-z0-9+=_!@#%^&*.-][A-Za-z0-9+/=_!@#%^&*.-]{7,}',
+  '://[^/\s:@$]+:[^@\s/$]{3,}@',
+  '\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.',
+  '-----BEGIN [A-Z ]*PRIVATE KEY-----',
+  '\b[Bb](earer|asic)\s+[A-Za-z0-9._~+/=-]{16,}',
+  '\bhvs\.[A-Za-z0-9_-]{24,}',
+  '\bxox[abprs]-[A-Za-z0-9-]{10,}',
   "(~|\\$HOME|\\$\\{HOME\\}|/(Users|home)/[^/\\s]+)/interesting\\b",
 ]
 
