@@ -1,8 +1,9 @@
 {
+  "cleanupPeriodDays": 1,
   "permissions": {
     "defaultMode": "plan"
   },
-  "model": "opus",
+  "model": "claude-opus-5-6",
   "hooks": {
     "PostToolUse": [
       {
@@ -63,6 +64,5 @@
   "awaySummaryEnabled": false,
   "autoMemoryEnabled": false,
   "autoDreamEnabled": false,
-  "skipWorkflowUsageWarning": true,
-  "cleanupPeriodDays": 1
+  "skipWorkflowUsageWarning": true
 }
