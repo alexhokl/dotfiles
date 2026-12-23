@@ -28,7 +28,7 @@ dotfiles: ## Installs the dotfiles.
 		f=$$(basename $$file); \
 		ln -sfn $$file $(HOME)/.gnupg/$$f; \
 	done; \
-	ln -fn $(CURDIR)/gitignore $(HOME)/.gitignore;
+	ln -sfn $(CURDIR)/gitignore $(HOME)/.gitignore;
 	# git update-index --skip-worktree $(CURDIR)/.gitconfig;
 	mkdir -p $(HOME)/.config $(HOME)/.config/zed $(HOME)/.config/opencode $(HOME)/.claude $(HOME)/.config/agento11y;
 	ln -snf $(CURDIR)/.i3 $(HOME)/.config/sway;
