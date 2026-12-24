@@ -3,7 +3,7 @@
 # or with gpg otherwise. Set as gpg.program in ~/.gitconfig_local.
 # Usage: called by git; GIT_SIGN=gpg forces gpg
 # Dependencies: gpg, ssh-add, ssh-keygen, timeout
-key="${GIT_SIGN_SSH_KEY:-$HOME/.ssh/pixel10_rsa.pub}"
+key="${GIT_SIGN_SSH_KEY:-$HOME/.ssh/pixel10_rsa_agent.pub}"
 
 find_agent() {
 	local blob sock
