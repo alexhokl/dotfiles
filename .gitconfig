@@ -255,5 +255,13 @@
 [include]
 	path = ~/.gitconfig_linux
 
+# Settings of one machine only, untracked (e.g. gpg.program on vm); git ignores
+# a missing file
+[include]
+	path = ~/.gitconfig_local
+
+[gpg "ssh"]
+	allowedSignersFile = ~/.ssh/allowed_signers
+
 [includeIf "gitdir:~/git/work/"]
 	path = ~/git/work/.gitconfig

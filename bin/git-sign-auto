@@ -1,0 +1,29 @@
+#!/bin/bash
+# Signs git commits with the SSH key of the phone when its agent is forwarded,
+# or with gpg otherwise. Set as gpg.program in ~/.gitconfig_local.
+# Usage: called by git; GIT_SIGN=gpg forces gpg
+# Dependencies: gpg, ssh-add, ssh-keygen, timeout
+key="${GIT_SIGN_SSH_KEY:-$HOME/.ssh/pixel10_rsa.pub}"
+
+find_agent() {
+	local blob sock
+	blob=$(awk '{print $2; exit}' "$key")
+	[[ -n "$blob" ]] || return 1
+	for sock in "${SSH_AUTH_SOCK:-}" "$HOME"/.ssh/agent/s.*.sshd.*; do
+		[[ -S "$sock" ]] || continue
+		if SSH_AUTH_SOCK="$sock" timeout 3 ssh-add -L 2>/dev/null </dev/null | grep -qF "$blob"; then
+			echo "$sock"
+			return 0
+		fi
+	done
+	return 1
+}
+
+if [[ "${GIT_SIGN:-}" != "gpg" && " $* " == *" -bsau "* && -r "$key" ]] && sock=$(find_agent); then
+	SSH_AUTH_SOCK="$sock" ssh-keygen -Y sign -n git -U -f "$key" || exit 1
+	# git accepts a signature only after this gpg status line
+	printf '\n[GNUPG:] SIG_CREATED \n' >&2
+	exit 0
+fi
+
+exec gpg "$@"
