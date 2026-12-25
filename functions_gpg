@@ -467,10 +467,54 @@ _gpg_remove_default_key_grips() {
   echo "Deleted the private key files. Insert a YubiKey and run gpg --card-status to use it."
 }
 
+# Replaces the GPG key and adds the SSH keys on Bitbucket.
+# Usage: _gpg_publish_to_bitbucket <public key file> <title> <output of _gpg_list_new_subkeys>
+# Dependencies: bb (with API token support), atuin, gpg, awk
+# Description: Bitbucket refuses OAuth tokens for adding SSH keys, so bb gets an
+#              Atlassian API token. BB_API_EMAIL and BB_API_TOKEN are used if
+#              set, otherwise BITBUCKET_KEYS_API_EMAIL and
+#              BITBUCKET_KEYS_API_TOKEN of atuin namespace "gravity".
+_gpg_publish_to_bitbucket() {
+  local PUBLIC_FILE="$1" TITLE="$2" NEW_KEYS="$3" ID OUTPUT
+  # exported to bb only for the duration of this function
+  local -x BB_API_EMAIL="$BB_API_EMAIL" BB_API_TOKEN="$BB_API_TOKEN"
+  if [ -z "$BB_API_EMAIL" ]; then
+    BB_API_EMAIL=$(atuin kv get --namespace gravity BITBUCKET_KEYS_API_EMAIL)
+  fi
+  if [ -z "$BB_API_TOKEN" ]; then
+    BB_API_TOKEN=$(atuin kv get --namespace gravity BITBUCKET_KEYS_API_TOKEN)
+  fi
+  if [ -z "$BB_API_EMAIL" ] || [ -z "$BB_API_TOKEN" ]; then
+    echo "No Bitbucket API token found; add $PUBLIC_FILE and the SSH keys in the Bitbucket settings."
+    return 1
+  fi
+
+  # Bitbucket refuses a second key with the same master key. Adding it before
+  # deleting the old one shows that the token works and may add keys.
+  if OUTPUT=$(bb create gpg-key --name "$TITLE" < "$PUBLIC_FILE" 2>&1); then
+    echo "$OUTPUT"
+  elif grep -qi "already added" <<< "$OUTPUT"; then
+    ID=$(gpg -k --with-colons "$KEYID" | awk -F: '/^fpr:/ { print tolower($10); exit }')
+    if ! bb delete gpg-key --fingerprint "$ID"; then
+      echo "Failed to delete the old GPG key, which is still on Bitbucket."
+    elif ! bb create gpg-key --name "$TITLE" < "$PUBLIC_FILE"; then
+      echo "Failed, and the old key is deleted; add $PUBLIC_FILE in the Bitbucket settings."
+    fi
+  else
+    echo "$OUTPUT"
+    echo "Failed; any GPG key on Bitbucket is unchanged. Add $PUBLIC_FILE in the Bitbucket settings."
+  fi
+
+  while read -r _ ID _; do
+    gpg --export-ssh-key "$ID!" | bb create ssh-key --label "yubikey ${ID: -8} - $(date +%Y)" \
+      || echo "Failed to add the SSH key of $ID"
+  done < <(awk '$3 ~ /a/' <<< "$NEW_KEYS")
+}
+
 # Guides through the yearly rotation of GPG subkeys held in YubiKeys.
 # Usage: KEYID=<master key ID> gpg_rotate_subkeys
 # Dependencies: gpg, gpgconf, gum, awk, curl, _list_volumes and _eject_volume
-#               (.functions); gh and bb for publishing
+#               (.functions); gh, bb and atuin for publishing
 # Description: A stopped rotation is resumed by running the function again. The
 #              master key is only imported into ~/.gnupg-rotate, and only while
 #              offline; ~/.gnupg only receives the new public key. Steps:
@@ -650,16 +694,7 @@ _gpg_rotate_subkeys_steps() {
   STATUS=$?
   [ "$STATUS" -eq 2 ] && return 1
   if [ "$STATUS" -eq 0 ]; then
-    ID=$(gpg -k --with-colons "$KEYID" | awk -F: '/^fpr:/ { print tolower($10); exit }')
-    if bb list gpg-keys | grep -qi "$ID"; then
-      bb delete gpg-key --fingerprint "$ID"
-    fi
-    bb create gpg-key --name "$TITLE" < "$PUBLIC_FILE" \
-      || echo "Failed; add $PUBLIC_FILE in the Bitbucket settings."
-    while read -r _ ID _; do
-      gpg --export-ssh-key "$ID!" | bb create ssh-key --label "yubikey ${ID: -8} - $(date +%Y)" \
-        || echo "Failed to add the SSH key of $ID"
-    done < <(awk '$3 ~ /a/' <<< "$NEW_KEYS")
+    _gpg_publish_to_bitbucket "$PUBLIC_FILE" "$TITLE" "$NEW_KEYS"
   fi
 
   # 5. move to the YubiKeys
