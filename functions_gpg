@@ -1,27 +1,31 @@
 #!/bin/bash
 
 gpg_add_subkey() {
-	if [ -z "$(which gpg)" ]; then
-		echo "gpg has not been installed"
-		return 1
-	fi
-	if [ -z "$(which gum)" ]; then
-		echo "gum has not been installed"
-		return 1
-	fi
+  local COMMAND
+  for COMMAND in gpg gum awk; do
+    if [ -z "$(which "$COMMAND")" ]; then
+      echo "$COMMAND has not been installed"
+      return 1
+    fi
+  done
 	if [ -z "$KEYID" ]; then
 		echo "Set the KEYID env variable."
 		return 1
 	fi
 
-  local KEY_TYPE EXPIRATION PASSPHRASE DEFAULT_EXPIRATION KEYFP
+  local KEY_TYPE EXPIRATION DEFAULT_EXPIRATION KEYFP SUBKEY
 
   # RSA 4096 only: the Dec 2026 NSA advisory flags Ed25519/X25519
   # (https://words.filippo.io/nsa-advisory/), and the YubiKey cannot hold
   # Kyber (ML-KEM) or ML-DSA keys.
   KEY_TYPE="rsa4096"
 
+  # 1 January of next year, or of the year after in December, as a rotation
+  # just before New Year would otherwise expire within days
   DEFAULT_EXPIRATION="$(( $(date +%Y) + 1 ))-01-01"
+  if [ "$(date +%m)" = "12" ]; then
+    DEFAULT_EXPIRATION="$(( $(date +%Y) + 2 ))-01-01"
+  fi
   while true; do
     EXPIRATION=$(gum input --placeholder "yyyy-MM-dd" --value "$DEFAULT_EXPIRATION" --prompt "Expiration date: ")
     if date -j -f "%Y-%m-%d" "$EXPIRATION" >/dev/null 2>&1; then
@@ -30,7 +34,6 @@ gpg_add_subkey() {
     echo "Invalid date format, please use yyyy-MM-dd."
   done
 
-  PASSPHRASE=$(gum input --password --placeholder "passphrase" --prompt "Master key passphrase: ")
   KEYFP=$(gpg -k --with-colons "$KEYID" | awk -F: '/^fpr:/ { print $10; exit }')
 
   if [ -z "$KEYFP" ]; then
@@ -38,9 +41,12 @@ gpg_add_subkey() {
     return 1
   fi
 
-  for SUBKEY in sign encrypt auth ; do \
-    if ! echo "$PASSPHRASE" | gpg --batch --pinentry-mode=loopback --passphrase-fd 0 \
-        --quick-add-key "$KEYFP" "$KEY_TYPE" "$SUBKEY" "$EXPIRATION"; then
+  # gpg asks for the passphrase itself (pinentry), as gum turns the newline at
+  # the end of a pasted passphrase into a space
+  echo "gpg may ask for the master key passphrase for each of the 3 subkeys."
+  for SUBKEY in sign encrypt auth; do
+    echo "Adding $SUBKEY subkey"
+    if ! gpg --batch --quick-add-key "$KEYFP" "$KEY_TYPE" "$SUBKEY" "$EXPIRATION"; then
       echo "Failed to add $SUBKEY subkey"
       return 1
     fi
@@ -48,14 +54,13 @@ gpg_add_subkey() {
 }
 
 function gpg_remove_all_key_grips() {
-	if [ -z "$(which gpg)" ]; then
-		echo "gpg has not been installed"
-		return 1
-	fi
-	if [ -z "$(which gpgconf)" ]; then
-		echo "gpgconf has not been installed"
-		return 1
-	fi
+  local COMMAND
+  for COMMAND in gpg gpgconf awk; do
+    if [ -z "$(which "$COMMAND")" ]; then
+      echo "$COMMAND has not been installed"
+      return 1
+    fi
+  done
 	if [ -z "$KEYID" ]; then
 		echo "Set the KEYID env variable."
 		return 1
@@ -70,10 +75,14 @@ function gpg_remove_all_key_grips() {
 }
 
 gpg_trust_key() {
-  if [ -z "$(which gpg)" ]; then
-    echo "gpg has not been installed"
-    return 1
-  fi
+  local COMMAND
+  # shellcheck disable=SC2043
+  for COMMAND in gpg; do
+    if [ -z "$(which "$COMMAND")" ]; then
+      echo "$COMMAND has not been installed"
+      return 1
+    fi
+  done
   if [ -z "$KEYID" ]; then
     echo "Set the KEYID env variable."
     return 1
@@ -86,4 +95,663 @@ trust
 y
 save
 EOF
+}
+
+# Lists subkeys created in the last 30 days as "<position> <key ID> <usage>",
+# where the position is the number to pass to "key" in "gpg --edit-key".
+# Usage: _gpg_list_new_subkeys <GNUPGHOME> [local]
+# Description: With "local", lists only the ones whose private key is still on
+#              disk, that is, not moved to a YubiKey yet.
+_gpg_list_new_subkeys() {
+  GNUPGHOME="$1" gpg -K --with-colons "$KEYID" 2>/dev/null \
+    | awk -F: -v since="$(( $(date +%s) - 30 * 86400 ))" -v only="$2" '
+        /^ssb:/ {
+          n++
+          if ($2 !~ /[er]/ && $6 >= since && (only == "" || $15 == "+")) print n, $5, $12
+        }'
+}
+
+# Asks whether to run a step of gpg_rotate_subkeys.
+# Usage: _gpg_prompt_rotate_step <title>
+# Description: Returns 0 to run the step, 1 to skip it and 2 to stop.
+_gpg_prompt_rotate_step() {
+  local ANSWER
+  echo
+  ANSWER=$(gum choose --header "$1" "run" "skip" "stop") || return 2
+  case "$ANSWER" in
+    run) echo "== $1"; return 0 ;;
+    skip) return 1 ;;
+    *) return 2 ;;
+  esac
+}
+
+# Checks that a backup file holds every subkey of a list.
+# Usage: _gpg_backup_has_subkeys <backup file> <output of _gpg_list_new_subkeys>
+_gpg_backup_has_subkeys() {
+  local IDS ID
+  [ -s "$1" ] && [ -n "$2" ] || return 1
+  IDS=$(gpg --show-keys --with-colons "$1" 2>/dev/null | awk -F: '/^ssb:/ { print $5 }')
+  while read -r _ ID _; do
+    grep -qx "$ID" <<< "$IDS" || return 1
+  done <<< "$2"
+}
+
+# Checks that the rotation has recorded a backup of every subkey of a list.
+# Usage: _gpg_backup_recorded <GNUPGHOME> <output of _gpg_list_new_subkeys>
+# Description: The backup itself is on a USB drive, which is unplugged by the
+#              time of the later steps. File backup_done holds the path of the
+#              backup in its first line, followed by the subkey IDs.
+_gpg_backup_recorded() {
+  local ID
+  [ -s "$1/backup_done" ] && [ -n "$2" ] || return 1
+  while read -r _ ID _; do
+    tail -n +2 "$1/backup_done" | grep -qx "$ID" || return 1
+  done <<< "$2"
+}
+
+# Checks that the private master key of KEYID is on disk.
+# Usage: _gpg_has_local_master_key <GNUPGHOME>
+_gpg_has_local_master_key() {
+  [ -d "$1" ] || return 1
+  # field 15 is "+" when the private key is on disk
+  GNUPGHOME="$1" gpg -K --with-colons "$KEYID" 2>/dev/null \
+    | awk -F: '/^sec:/ && $15 == "+" { found = 1 } END { exit !found }'
+}
+
+# Deletes the private master key of KEYID, keeping its subkeys.
+# Usage: _gpg_remove_local_master_key <GNUPGHOME>
+_gpg_remove_local_master_key() {
+  local GRIP
+  GRIP=$(GNUPGHOME="$1" gpg -K --with-colons --with-keygrip "$KEYID" 2>/dev/null \
+    | awk -F: '/^sec:/ { sec = 1 } sec && /^grp:/ { print $10; exit }')
+  if [ -z "$GRIP" ]; then
+    echo "Could not find the keygrip of the master key in $1"
+    return 1
+  fi
+  GNUPGHOME="$1" gpgconf --kill all
+  rm -f "$1/private-keys-v1.d/$GRIP.key"
+  if _gpg_has_local_master_key "$1"; then
+    echo "The private master key is still in $1"
+    return 1
+  fi
+  echo "Deleted the private master key from $1"
+}
+
+# Checks that a file holds the secret key of KEYID.
+# Usage: _gpg_file_has_master_key <file>
+_gpg_file_has_master_key() {
+  local ID
+  ID=$(tr '[:lower:]' '[:upper:]' <<< "${KEYID#0x}")
+  [ -f "$1" ] && [ -r "$1" ] || return 1
+  gpg --show-keys --with-colons "$1" 2>/dev/null \
+    | awk -F: -v id="$ID" '
+        /^sec:/ { sec = 1 }
+        /^fpr:/ && sec {
+          if (substr($10, length($10) - length(id) + 1) == id) found = 1
+          sec = 0
+        }
+        END { exit !found }'
+}
+
+# Asks the user to go offline or online, and checks the connection.
+# Usage: _gpg_prompt_network <offline|online>
+# Description: Returns 1 to stop. The check connects to github.com.
+_gpg_prompt_network() {
+  local ANSWER CURRENT
+  while true; do
+    echo
+    ANSWER=$(gum choose --header "Go $1 now (Wi-Fi, cable, tethering)" \
+      "done" "continue anyway" "stop") || return 1
+    case "$ANSWER" in
+      done) ;;
+      "continue anyway") return 0 ;;
+      *) return 1 ;;
+    esac
+    CURRENT="offline"
+    if curl -s -o /dev/null --max-time 5 https://github.com; then
+      CURRENT="online"
+    fi
+    if [ "$CURRENT" = "$1" ]; then
+      echo "This machine is $1"
+      return 0
+    fi
+    echo "This machine is still $CURRENT"
+  done
+}
+
+# Lists the files in a directory and its subdirectories, newest first.
+# Usage: _gpg_list_files <directory>
+# Description: Skips hidden files and files over 1 MiB, which are not keys.
+_gpg_list_files() {
+  find "$1" -mindepth 1 -name '.*' -prune -o -type f -size -2049 -print0 \
+    | xargs -0 -r ls -t
+}
+
+# Asks to plug in the USB drive and to select the file of the master key.
+# Usage: _gpg_select_master_key
+# Description: Prints the path of the file; messages go to stderr. Returns 1 to
+#              stop. GPG_MASTER_KEY_FILE is used without asking if it holds the
+#              secret key of KEYID.
+_gpg_select_master_key() {
+  local ANSWER FILE FILES VOLUMES
+  while true; do
+    if [ -n "$GPG_MASTER_KEY_FILE" ] && _gpg_file_has_master_key "$GPG_MASTER_KEY_FILE"; then
+      echo "$GPG_MASTER_KEY_FILE"
+      return 0
+    fi
+    VOLUMES=$(_list_volumes)
+    ANSWER=$(printf '%s\n' "$VOLUMES" "refresh" "enter a path" "stop" | sed '/^$/d' \
+      | gum choose --header "Plug in the USB drive of the master key, then select it (or refresh)") || return 1
+    case "$ANSWER" in
+      refresh) continue ;;
+      "enter a path") FILE=$(gum input --prompt "Master key file: ") || continue ;;
+      stop | "") return 1 ;;
+      *)
+        # not "gum file", which lists nothing in gum 2.0.2
+        FILES=$(_gpg_list_files "$ANSWER")
+        if [ -z "$FILES" ]; then
+          echo "No files found in $ANSWER" >&2
+          continue
+        fi
+        FILE=$(gum filter --limit 1 --header "Select the latest master key (type to filter)" <<< "$FILES") || continue
+        ;;
+    esac
+    if _gpg_file_has_master_key "$FILE"; then
+      echo "$FILE"
+      return 0
+    fi
+    echo "$FILE does not hold the secret key of $KEYID" >&2
+  done
+}
+
+# Asks for the name of a new file in a directory.
+# Usage: _gpg_prompt_new_file <directory>
+# Description: Prints the path of the file; messages go to stderr. The name of
+#              an existing file is refused, so previous versions are kept.
+_gpg_prompt_new_file() {
+  local NAME
+  echo "Files in $1:" >&2
+  ls -1 "$1" >&2
+  while true; do
+    NAME=$(gum input --prompt "File name of the new master key: " \
+      --value "mastersub_$(date +%Y%m%d).key") || return 1
+    if [ -z "$NAME" ] || [[ "$NAME" == */* ]]; then
+      echo "Enter a file name without \"/\"." >&2
+    elif [ -e "$1/$NAME" ]; then
+      echo "$NAME exists already; enter another name." >&2
+    else
+      echo "$1/$NAME"
+      return 0
+    fi
+  done
+}
+
+# Asks to eject and unplug the USB drive holding a file.
+# Usage: _gpg_prompt_unplug <file>
+# Description: Returns 1 to stop. Does not ask if the file is gone already.
+_gpg_prompt_unplug() {
+  local ANSWER VOLUME="" LINE OPTIONS
+  [ -e "$1" ] || return 0
+  while IFS= read -r LINE; do
+    if [ -n "$LINE" ] && [[ "$1" == "$LINE"/* ]]; then
+      VOLUME="$LINE"
+    fi
+  done < <(_list_volumes)
+
+  while true; do
+    OPTIONS=("done" "continue anyway" "stop")
+    if [ -n "$VOLUME" ] && [ -e "$1" ]; then
+      OPTIONS=("eject $VOLUME" "${OPTIONS[@]}")
+    fi
+    echo
+    if [ "$(uname)" != "Darwin" ]; then
+      echo "Close an encrypted volume (cryptsetup close) after ejecting it."
+    fi
+    ANSWER=$(gum choose --header "Eject the USB drive, unplug it, then select done" "${OPTIONS[@]}") || return 1
+    case "$ANSWER" in
+      eject*) _eject_volume "$VOLUME" ;;
+      done)
+        [ -e "$1" ] || return 0
+        echo "$1 can still be read, so the USB drive is still mounted."
+        ;;
+      "continue anyway") return 0 ;;
+      *) return 1 ;;
+    esac
+  done
+}
+
+# Prints the subkeys of the first set which is not fully on a YubiKey.
+# Usage: _gpg_next_subkey_set <all new subkeys> <new subkeys on disk>
+# Description: Both lists are output of _gpg_list_new_subkeys. A set starts at
+#              each signing subkey. Only subkeys still on disk are printed.
+_gpg_next_subkey_set() {
+  awk '
+    NR == FNR { local[$2] = 1; next }
+    $3 ~ /s/ { if (found) exit }
+    $2 in local { print; found = 1 }' <(echo "$2") <(echo "$1")
+}
+
+# Warns if the encryption key in the YubiKey would be lost by overwriting it.
+# Usage: _gpg_confirm_card_overwrite <GNUPGHOME> <output of _gpg_list_new_subkeys>
+# Description: Returns 0 to go on. The backup was exported from GNUPGHOME, so it
+#              has the private keys on disk there and the new subkeys.
+_gpg_confirm_card_overwrite() {
+  local ID ANSWER
+  ID=$(GNUPGHOME="$1" gpg --card-status --with-colons 2>/dev/null \
+    | awk -F: '/^fpr:/ { print substr($3, length($3) - 15); exit }')
+  [ -n "$ID" ] || return 0
+  if awk '{ print $2 }' <<< "$2" | grep -qx "$ID"; then
+    return 0
+  fi
+  if GNUPGHOME="$1" gpg -K --with-colons "$KEYID" 2>/dev/null \
+      | awk -F: -v id="$ID" '/^ssb:/ && $5 == id && $15 == "+" { found = 1 } END { exit !found }'; then
+    return 0
+  fi
+  echo
+  echo "WARNING: the backup does not have $ID, the encryption key now in this"
+  echo "YubiKey. Overwriting it may destroy the only copy: files encrypted only to it"
+  echo "can then never be decrypted. Look for it in older backups, or decrypt those"
+  echo "files and encrypt them to another key first."
+  ANSWER=$(gum choose --header "Overwrite the encryption key $ID?" \
+    "go back" "overwrite, I no longer need it") || return 1
+  [[ "$ANSWER" == overwrite* ]]
+}
+
+# Prints the slot of the YubiKey for a usage (1 sign, 2 encrypt, 3 authenticate).
+# Usage: _gpg_card_slot <usage>
+_gpg_card_slot() {
+  case "$1" in
+    *s*) echo 1 ;;
+    *e*) echo 2 ;;
+    *) echo 3 ;;
+  esac
+}
+
+# Prints the ID of the key in a slot of the inserted YubiKey, if there is one.
+# Usage: _gpg_card_key_id <GNUPGHOME> <slot>
+_gpg_card_key_id() {
+  GNUPGHOME="$1" gpg --card-status --with-colons 2>/dev/null \
+    | awk -F: -v n="$2" '/^fpr:/ { print substr($(n + 1), length($(n + 1)) - 15); exit }'
+}
+
+# Shows which keys will be overwritten in the YubiKey and asks to go on.
+# Usage: _gpg_confirm_card_move <GNUPGHOME> <all new subkeys> <subkeys to move>
+# Description: Refuses a YubiKey which already has a new subkey in a slot to be
+#              written, i.e. the previous YubiKey is still inserted.
+_gpg_confirm_card_move() {
+  local ID USAGE SLOT OLD SERIAL ANSWER
+  echo
+  while read -r _ ID USAGE; do
+    SLOT=$(_gpg_card_slot "$USAGE")
+    OLD=$(_gpg_card_key_id "$1" "$SLOT")
+    if [ -n "$OLD" ] && awk '{ print $2 }' <<< "$2" | grep -qx "$OLD"; then
+      echo "This YubiKey already has the new subkey $OLD in slot $SLOT."
+      echo "Insert the next YubiKey and run this step again."
+      return 1
+    fi
+    echo "  slot $SLOT: ${OLD:-empty} -> $ID"
+  done <<< "$3"
+  SERIAL=$(GNUPGHOME="$1" gpg --card-status --with-colons 2>/dev/null \
+    | awk -F: '/^serial:/ { print $2; exit }')
+  ANSWER=$(gum choose --header "Overwrite these slots of YubiKey $SERIAL?" \
+    "go back" "move the subkeys") || return 1
+  [ "$ANSWER" = "move the subkeys" ]
+}
+
+# Moves subkeys to the inserted YubiKey without typing gpg commands.
+# Usage: _gpg_move_subkeys_to_card <GNUPGHOME> <subkeys to move>
+# Description: The subkeys are lines of _gpg_list_new_subkeys. gpg asks for the
+#              passphrase and the admin PIN itself (pinentry). Stops at the first
+#              subkey which fails, so a wrong PIN is not tried again.
+_gpg_move_subkeys_to_card() {
+  local ID USAGE SLOT TTY
+  # stdin of gpg has the commands, so pinentry has to be told the terminal
+  TTY=$(tty)
+  echo "Enter the master key passphrase and the ADMIN PIN of the YubiKey when asked."
+  while read -r _ ID USAGE; do
+    SLOT=$(_gpg_card_slot "$USAGE")
+    echo "Moving $ID to slot $SLOT"
+    # "y" replaces an existing key; with an empty slot gpg does not ask, and
+    # reads it as an unknown command, which does nothing
+    printf '%s\n' "key $ID" keytocard "$SLOT" y save \
+      | GPG_TTY="$TTY" GNUPGHOME="$1" gpg --no-tty --command-fd 0 --expert --edit-key "$KEYID" > /dev/null
+    if [ "$(_gpg_card_key_id "$1" "$SLOT")" != "$ID" ] \
+        || _gpg_list_new_subkeys "$1" local | awk '{ print $2 }' | grep -qx "$ID"; then
+      echo "Failed to move $ID; the remaining subkeys were not tried."
+      return 1
+    fi
+  done <<< "$2"
+}
+
+# Asks to unplug the YubiKey, then runs gpg_remove_all_key_grips.
+# Usage: _gpg_remove_default_key_grips <GNUPGHOME of the rotation> <all new subkeys>
+# Description: Refuses if the default keyring has a private key which is not in
+#              the backup. The backup was exported from the GNUPGHOME of the
+#              rotation, so it has the private keys on disk there, the new
+#              subkeys and the master key. The YubiKey has to be unplugged, as
+#              gpg would otherwise write its key files again.
+_gpg_remove_default_key_grips() {
+  local BACKED_UP MISSING ANSWER
+  BACKED_UP=$(
+    GNUPGHOME="$1" gpg -K --with-colons "$KEYID" 2>/dev/null \
+      | awk -F: '/^sec:/ || (/^ssb:/ && $15 == "+") { print $5 }'
+    awk '{ print $2 }' <<< "$2"
+  )
+  MISSING=$(gpg -K --with-colons "$KEYID" 2>/dev/null \
+    | awk -F: '/^(sec|ssb):/ && $15 == "+" { print $5 }' \
+    | grep -vxF -- "$BACKED_UP")
+  if [ -n "$MISSING" ]; then
+    echo "Nothing was deleted, as the backup does not have these private keys:"
+    echo "$MISSING"
+    echo "Export them first, then run this step again."
+    return 1
+  fi
+
+  echo "This also deletes the private keys of older subkeys on this machine. Files"
+  echo "encrypted to those can then only be decrypted with a backup."
+  while true; do
+    ANSWER=$(gum choose --header "Unplug all YubiKeys, then select done" "done" "stop") || return 1
+    [ "$ANSWER" = "done" ] || return 1
+    gpgconf --kill scdaemon
+    gpg --card-status > /dev/null 2>&1 || break
+    echo "A YubiKey is still inserted."
+  done
+
+  gpg_remove_all_key_grips
+  gpgconf --kill gpg-agent
+  if gpg -K --with-colons "$KEYID" 2>/dev/null \
+      | awk -F: '/^(sec|ssb):/ && $15 != "#" { found = 1 } END { exit !found }'; then
+    echo "Some private key files could not be deleted; check with: gpg -K --with-keygrip"
+    return 1
+  fi
+  echo "Deleted the private key files. Insert a YubiKey and run gpg --card-status to use it."
+}
+
+# Guides through the yearly rotation of GPG subkeys held in YubiKeys.
+# Usage: KEYID=<master key ID> gpg_rotate_subkeys
+# Dependencies: gpg, gpgconf, gum, awk, curl, _list_volumes and _eject_volume
+#               (.functions); gh and bb for publishing
+# Description: A stopped rotation is resumed by running the function again. The
+#              master key is only imported into ~/.gnupg-rotate, and only while
+#              offline; ~/.gnupg only receives the new public key. Steps:
+#              - go offline and plug in the USB drive of the master key
+#              1. import the master key
+#              2. add a set of subkeys per YubiKey (gpg_add_subkey)
+#              3. export the master key and subkeys to a new file in the USB
+#                 drive, then delete the private master key from
+#                 ~/.gnupg-rotate; the later steps need this backup
+#              - unplug the USB drive and go online
+#              4. publish the public key and the new SSH public keys
+#              5. move each set of subkeys to its YubiKey
+#              6. unplug the YubiKey and delete the private key files of the
+#                 master key ID in ~/.gnupg (gpg_remove_all_key_grips)
+#              7. delete ~/.gnupg-rotate
+#              After step 3, a rotation resumes from unplugging the USB drive.
+#              To add another set of subkeys then, finish this rotation and
+#              start a new one.
+#              Set GPG_MASTER_KEY_FILE to skip selecting the master key file.
+gpg_rotate_subkeys() {
+  local COMMAND
+  for COMMAND in gpg gpgconf gum awk curl; do
+    if [ -z "$(which "$COMMAND")" ]; then
+      echo "$COMMAND has not been installed"
+      return 1
+    fi
+  done
+  if [ -z "$KEYID" ]; then
+    echo "Set the KEYID env variable."
+    return 1
+  fi
+
+  local WORK_DIR STATUS
+  WORK_DIR="$HOME/.gnupg-rotate"
+
+  _gpg_rotate_subkeys_steps "$WORK_DIR"
+  STATUS=$?
+  if _gpg_has_local_master_key "$WORK_DIR"; then
+    echo
+    echo "WARNING: $WORK_DIR holds the private master key."
+    echo "Stay offline until the rotation is resumed, or delete the directory."
+  fi
+  return "$STATUS"
+}
+
+# Runs the steps of gpg_rotate_subkeys which need the master key, offline.
+# Usage: _gpg_rotate_subkeys_offline <GNUPGHOME>
+# Description: Succeeds only when the new subkeys are backed up.
+_gpg_rotate_subkeys_offline() {
+  local WORK_DIR="$1"
+  local MASTER_FILE BACKUP_FILE STATUS COUNT I NEW_KEYS
+
+  _gpg_prompt_network offline || return 1
+  MASTER_FILE=$(_gpg_select_master_key) || return 1
+  echo "Master key file: $MASTER_FILE"
+
+  # 1. import
+  _gpg_prompt_rotate_step "1/7 Import the master key into $WORK_DIR"
+  STATUS=$?
+  [ "$STATUS" -eq 2 ] && return 1
+  if [ "$STATUS" -eq 0 ]; then
+    mkdir -p "$WORK_DIR" && chmod 700 "$WORK_DIR" || return 1
+    GNUPGHOME="$WORK_DIR" gpg --import "$MASTER_FILE" || return 1
+  fi
+
+  if ! _gpg_has_local_master_key "$WORK_DIR"; then
+    echo "The private master key of $KEYID is not in $WORK_DIR; run step 1."
+    return 1
+  fi
+
+  # 2. add subkeys
+  _gpg_prompt_rotate_step "2/7 Add new subkeys"
+  STATUS=$?
+  [ "$STATUS" -eq 2 ] && return 1
+  if [ "$STATUS" -eq 0 ]; then
+    COUNT=$(gum input --prompt "Number of YubiKeys (one set of subkeys each): " --value "1") || return 1
+    if ! [[ "$COUNT" =~ ^[1-9]$ ]]; then
+      echo "Enter a number from 1 to 9."
+      return 1
+    fi
+    for (( I = 1; I <= COUNT; I++ )); do
+      echo "Set $I of $COUNT"
+      GNUPGHOME="$WORK_DIR" gpg_add_subkey || return 1
+    done
+  fi
+
+  NEW_KEYS=$(_gpg_list_new_subkeys "$WORK_DIR")
+  if [ -z "$NEW_KEYS" ]; then
+    echo "No subkeys created in the last 30 days; run step 2."
+    return 1
+  fi
+  echo "New subkeys (position, key ID, usage):"
+  echo "$NEW_KEYS"
+
+  # 3. back up, before keytocard replaces the private keys with stubs
+  if [ "$(_gpg_list_new_subkeys "$WORK_DIR" local)" != "$NEW_KEYS" ]; then
+    echo "Some new subkeys are on a YubiKey already, so a backup would miss them."
+    return 1
+  fi
+  _gpg_prompt_rotate_step "3/7 Export the master key and all subkeys to $(dirname "$MASTER_FILE")"
+  STATUS=$?
+  if [ "$STATUS" -ne 0 ]; then
+    echo "The later steps need this backup; run the function again to make it."
+    return 1
+  fi
+  BACKUP_FILE=$(_gpg_prompt_new_file "$(dirname "$MASTER_FILE")") || return 1
+  if ! (umask 077 && GNUPGHOME="$WORK_DIR" gpg --armor --output "$BACKUP_FILE" --export-secret-keys "$KEYID") \
+      || ! _gpg_file_has_master_key "$BACKUP_FILE" \
+      || ! _gpg_backup_has_subkeys "$BACKUP_FILE" "$NEW_KEYS"; then
+    echo "Failed to export to $BACKUP_FILE"
+    return 1
+  fi
+  sync
+  { echo "$BACKUP_FILE"; awk '{ print $2 }' <<< "$NEW_KEYS"; } > "$WORK_DIR/backup_done" || return 1
+  echo "Exported to $BACKUP_FILE"
+}
+
+# Runs the steps of gpg_rotate_subkeys, which checks the dependencies.
+# Usage: _gpg_rotate_subkeys_steps <GNUPGHOME>
+_gpg_rotate_subkeys_steps() {
+  local WORK_DIR="$1"
+  local PUBLIC_FILE BACKUP_FILE STATUS ID LONG_ID KEYS NEW_KEYS TITLE SET LEFT
+
+  PUBLIC_FILE="$HOME/Desktop/gpg_public_$(date +%Y%m%d).asc"
+
+  NEW_KEYS=""
+  if [ -d "$WORK_DIR" ]; then
+    NEW_KEYS=$(_gpg_list_new_subkeys "$WORK_DIR")
+  fi
+  if _gpg_backup_recorded "$WORK_DIR" "$NEW_KEYS"; then
+    echo "Resuming after step 3, as the new subkeys are backed up"
+  else
+    _gpg_rotate_subkeys_offline "$WORK_DIR" || return 1
+    NEW_KEYS=$(_gpg_list_new_subkeys "$WORK_DIR")
+  fi
+  BACKUP_FILE=$(head -n 1 "$WORK_DIR/backup_done")
+
+  if _gpg_has_local_master_key "$WORK_DIR"; then
+    _gpg_remove_local_master_key "$WORK_DIR" || return 1
+  fi
+  _gpg_prompt_unplug "$BACKUP_FILE" || return 1
+  _gpg_prompt_network online || return 1
+
+  # 4. publish, before the authentication keys in the YubiKeys are replaced
+  GNUPGHOME="$WORK_DIR" gpg --armor --export "$KEYID" > "$PUBLIC_FILE" || return 1
+  gpg --import "$PUBLIC_FILE" || return 1
+  echo "Public key: $PUBLIC_FILE (imported into the default keyring)"
+
+  LONG_ID=$(gpg -k --with-colons "$KEYID" | awk -F: '/^pub:/ { print $5; exit }')
+  TITLE="yubikey-$(date +%Y%m%d)"
+
+  _gpg_prompt_rotate_step "4/7 Send the public key to the key server"
+  STATUS=$?
+  [ "$STATUS" -eq 2 ] && return 1
+  if [ "$STATUS" -eq 0 ]; then
+    gpg --send-keys "$LONG_ID" || echo "Failed; upload $PUBLIC_FILE by hand."
+  fi
+
+  _gpg_prompt_rotate_step "4/7 Replace the GPG key and add the SSH keys on GitHub"
+  STATUS=$?
+  [ "$STATUS" -eq 2 ] && return 1
+  if [ "$STATUS" -eq 0 ]; then
+    # GitHub refuses a second key with the same master key, so delete it first
+    echo "Needs scopes: gh auth refresh -s admin:gpg_key,admin:public_key"
+    if gh gpg-key list | grep -qi "$LONG_ID"; then
+      gh gpg-key delete "$LONG_ID" --yes
+    fi
+    gh gpg-key add "$PUBLIC_FILE" --title "$TITLE" \
+      || echo "Failed; add $PUBLIC_FILE on https://github.com/settings/keys"
+    while read -r _ ID _; do
+      gpg --export-ssh-key "$ID!" | gh ssh-key add - --title "yubikey ${ID: -8} - $(date +%Y)" \
+        || echo "Failed to add the SSH key of $ID"
+    done < <(awk '$3 ~ /a/' <<< "$NEW_KEYS")
+  fi
+
+  _gpg_prompt_rotate_step "4/7 Replace the GPG key and add the SSH keys on Bitbucket"
+  STATUS=$?
+  [ "$STATUS" -eq 2 ] && return 1
+  if [ "$STATUS" -eq 0 ]; then
+    ID=$(gpg -k --with-colons "$KEYID" | awk -F: '/^fpr:/ { print tolower($10); exit }')
+    if bb list gpg-keys | grep -qi "$ID"; then
+      bb delete gpg-key --fingerprint "$ID"
+    fi
+    bb create gpg-key --name "$TITLE" < "$PUBLIC_FILE" \
+      || echo "Failed; add $PUBLIC_FILE in the Bitbucket settings."
+    while read -r _ ID _; do
+      gpg --export-ssh-key "$ID!" | bb create ssh-key --label "yubikey ${ID: -8} - $(date +%Y)" \
+        || echo "Failed to add the SSH key of $ID"
+    done < <(awk '$3 ~ /a/' <<< "$NEW_KEYS")
+  fi
+
+  # 5. move to the YubiKeys
+  echo
+  echo "Before moving subkeys, add these SSH public keys to every server:"
+  while read -r _ ID _; do
+    gpg --export-ssh-key "$ID!"
+  done < <(awk '$3 ~ /a/' <<< "$NEW_KEYS")
+  echo
+  echo "keytocard overwrites the keys in the YubiKey. The old SSH key stops working,"
+  echo "and files encrypted to the old subkey can then only be decrypted if a backup has it."
+  echo "Re-encrypt files (e.g. mail tokens) and update scripts naming an old subkey first."
+
+  while true; do
+    KEYS=$(_gpg_list_new_subkeys "$WORK_DIR" local)
+    if [ -z "$KEYS" ]; then
+      echo "All new subkeys are on YubiKeys."
+      break
+    fi
+    if ! _gpg_backup_recorded "$WORK_DIR" "$NEW_KEYS"; then
+      echo "No backup of the new subkeys is recorded; run step 3 before moving them."
+      return 1
+    fi
+    _gpg_prompt_rotate_step "5/7 Move one set of subkeys to a YubiKey"
+    STATUS=$?
+    [ "$STATUS" -eq 2 ] && return 1
+    [ "$STATUS" -eq 1 ] && break
+
+    # only one scdaemon can hold the YubiKey
+    gpgconf --kill scdaemon
+    if ! GNUPGHOME="$WORK_DIR" gpg --card-status; then
+      echo "No YubiKey found; insert one and run this step again."
+      continue
+    fi
+    _gpg_confirm_card_overwrite "$WORK_DIR" "$NEW_KEYS" || continue
+
+    SET=$(_gpg_next_subkey_set "$NEW_KEYS" "$KEYS")
+    _gpg_confirm_card_move "$WORK_DIR" "$NEW_KEYS" "$SET" || continue
+    _gpg_move_subkeys_to_card "$WORK_DIR" "$SET"
+    GNUPGHOME="$WORK_DIR" gpgconf --kill all
+
+    LEFT=$(_gpg_list_new_subkeys "$WORK_DIR" local)
+    if [ "$LEFT" = "$KEYS" ]; then
+      echo
+      echo "NOTHING WAS MOVED: all listed subkeys are still on disk."
+      echo "See the messages above, then run this step again."
+      continue
+    fi
+    echo "Moved to the YubiKey:"
+    grep -vxF -- "$LEFT" <<< "$KEYS"
+    if [ -n "$LEFT" ] && grep -qxF -- "$LEFT" <<< "$SET"; then
+      echo "Still on disk from this set; keep this YubiKey inserted and run this step again:"
+      grep -xF -- "$LEFT" <<< "$SET"
+    fi
+
+    # links the subkeys in the default keyring to this YubiKey
+    gpg --card-status > /dev/null
+    # test the moved subkey, as gpg could otherwise sign with an older one
+    ID=$(grep -vxF -- "$LEFT" <<< "$KEYS" | awk '$3 ~ /s/ { print $2; exit }')
+    if [ -n "$ID" ]; then
+      echo "Testing a signature with the new subkey $ID"
+      if echo test | gpg --local-user "$ID!" --clear-sign > /dev/null; then
+        echo "Signature works"
+      else
+        echo "Signature failed; check the YubiKey with: gpg --card-status"
+      fi
+    fi
+  done
+
+  # 6 and 7. clean up
+  if [ -n "$KEYS" ]; then
+    echo "Some new subkeys are not on a YubiKey; $WORK_DIR is kept."
+    return 1
+  fi
+  if ! _gpg_backup_recorded "$WORK_DIR" "$NEW_KEYS"; then
+    echo "No backup of the new subkeys is recorded; $WORK_DIR is kept."
+    return 1
+  fi
+  _gpg_prompt_rotate_step "6/7 Unplug the YubiKey and delete the private key files in $(gpgconf --list-dirs homedir)"
+  STATUS=$?
+  [ "$STATUS" -eq 2 ] && return 1
+  if [ "$STATUS" -eq 0 ]; then
+    _gpg_remove_default_key_grips "$WORK_DIR" "$NEW_KEYS" || return 1
+  fi
+
+  if _gpg_prompt_rotate_step "7/7 Delete $WORK_DIR (backup: $BACKUP_FILE)"; then
+    GNUPGHOME="$WORK_DIR" gpgconf --kill all
+    rm -rf "$WORK_DIR"
+    echo "Deleted $WORK_DIR"
+  else
+    echo "$WORK_DIR still holds private keys of older subkeys; delete it when done."
+  fi
+
+  echo "On other machines, import $PUBLIC_FILE and run gpg --card-status."
 }

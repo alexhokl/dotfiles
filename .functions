@@ -620,11 +620,37 @@ function vgum() {
 	git status --short | grep UU | awk '{print "\"" $2 "\""}' | xargs $EDITOR
 }
 
+# Lists the mount points of volumes such as USB drives.
+# Usage: _list_volumes
+# Dependencies: find (macOS) or findmnt (Linux)
+# Description: Lists volumes under /Volumes (macOS), excluding the system
+#              volume, or under /media, /mnt and /run/media (Linux).
+function _list_volumes() {
+	if [ "$(uname)" = "Darwin" ]; then
+		# skip symlinks such as "Macintosh HD" -> /
+		find /Volumes -mindepth 1 -maxdepth 1 -type d
+	else
+		# -l rather than -r, which escapes spaces
+		findmnt -ln -o TARGET | grep -E '^/(media|mnt|run/media)/'
+	fi
+}
+
+# Ejects (macOS) or unmounts (Linux) a volume.
+# Usage: _eject_volume <mount point>
+# Dependencies: diskutil (macOS) or umount (Linux)
+function _eject_volume() {
+	if [ "$(uname)" = "Darwin" ]; then
+		diskutil eject "$1"
+	else
+		umount "$1" || sudo umount "$1"
+	fi
+}
+
 # Unmounts one or more volumes selected with gum.
 # Usage: umount_volume
 # Dependencies: gum, diskutil (macOS) or umount (Linux)
-# Description: Lists mounted volumes under /Volumes (macOS) or /media and
-#              /mnt (Linux), excluding the system volume, lets the user pick
+# Description: Lists mounted volumes under /Volumes (macOS) or /media, /mnt and
+#              /run/media (Linux), excluding the system volume, lets the user pick
 #              one or more with gum, and unmounts each one. On macOS the
 #              whole disk holding the volume is ejected (all its volumes are
 #              unmounted and the device is released, e.g. a Kobo leaves USB
@@ -636,12 +662,7 @@ function umount_volume() {
 	fi
 
 	local volumes
-	if [ "$(uname)" = "Darwin" ]; then
-		# skip symlinks such as "Macintosh HD" -> /
-		volumes=$(find /Volumes -mindepth 1 -maxdepth 1 -type d)
-	else
-		volumes=$(findmnt -rn -o TARGET | grep -E '^/(media|mnt)/')
-	fi
+	volumes=$(_list_volumes)
 	if [ -z "$volumes" ]; then
 		echo "No volume is mounted"
 		return 1
@@ -657,11 +678,7 @@ function umount_volume() {
 
 	local volume
 	while IFS= read -r volume; do
-		if [ "$(uname)" = "Darwin" ]; then
-			diskutil eject "$volume"
-		else
-			umount "$volume" || sudo umount "$volume"
-		fi
+		_eject_volume "$volume"
 	done <<< "$selected"
 }
 
