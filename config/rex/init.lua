@@ -27,8 +27,9 @@ rex.action({
 })
 
 -- New sessions that ask for their name first (instead of a random label such
--- as quiet-meadow). cmd+n replaces session.new; alt+cmd+n replaces
--- session.new.on_host and asks for the host first.
+-- as quiet-meadow). cmd+n (default session.new) and alt+cmd+n (default
+-- session.new.on_host) both ask for the host first, then the name.
+-- session_new_named (this Mac only) has no key.
 
 -- Asks for a name, creates the session with a shell on server srv (rex or
 -- rex.server(label)) and switches the app to it.
@@ -97,7 +98,7 @@ rex.action({
 	end,
 })
 
-rex.bind("cmd+n", "session_new_named")
+rex.bind("cmd+n", "session_new_named_on_host")
 rex.bind("alt+cmd+n", "session_new_named_on_host")
 
 -- New tabs that ask for their name first. cmd+t replaces client.tab.new.
