@@ -1,6 +1,6 @@
 {
   "$schema": "https://opencode.ai/config.json",
-  "provider": {
+  "providers": {
     "ollama": {
       "models": {
         "qwen4:35b-a3b-nvfp4": {
@@ -47,15 +47,15 @@
         }
       },
       "name": "Ollama",
-      "npm": "@ai-sdk/openai-compatible",
-      "options": {
+      "package": "aisdk:@ai-sdk/openai-compatible",
+      "settings": {
         "baseURL": "http://localhost:11434/v1"
       }
     },
     "litert-lm": {
       "name": "Litert LM",
-      "npm": "@ai-sdk/openai-compatible",
-      "options": {
+      "package": "aisdk:@ai-sdk/openai-compatible",
+      "settings": {
         "baseURL": "http://localhost:9379/v1"
       },
       "models": {
@@ -66,8 +66,8 @@
     },
     "mlx": {
       "name": "MLX",
-      "npm": "@ai-sdk/openai-compatible",
-      "options": {
+      "package": "aisdk:@ai-sdk/openai-compatible",
+      "settings": {
         "baseURL": "http://localhost:8080/v1"
       },
       "models": {
@@ -77,26 +77,41 @@
       }
     }
   },
-  "agent": {
+  "agents": {
     "plan": {
-      "permission": {
-        "bash": {
-          "go-ali-expense-tracker create *": "deny",
-          "go-ali-expense-tracker update *": "deny",
-          "go-ali-expense-tracker delete *": "deny",
-          "go-ali-expense-tracker copy *": "deny"
+      "permissions": [
+        {
+          "action": "shell",
+          "resource": "go-ali-expense-tracker create *",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "go-ali-expense-tracker update *",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "go-ali-expense-tracker delete *",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "go-ali-expense-tracker copy *",
+          "effect": "deny"
         }
-      }
+      ]
     }
   },
   "mcp": {
-    "atuin": {
-      "type": "local",
-      "command": [
-        "/Users/alex/.atuin/bin/atuin",
-        "mcp"
-      ],
-      "enabled": true
+    "servers": {
+      "atuin": {
+        "type": "local",
+        "command": [
+          "/Users/alex/.atuin/bin/atuin",
+          "mcp"
+        ]
+      }
     }
   }
 }
