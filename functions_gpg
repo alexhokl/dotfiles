@@ -97,6 +97,72 @@ save
 EOF
 }
 
+# Lists the valid encryption subkeys of a recipient, newest first.
+# Usage: _gpg_list_encryption_subkeys <key ID or email address>
+# Description: Prints "<key ID> of <master key ID> (<where the private key is>)".
+_gpg_list_encryption_subkeys() {
+  # field 15 of a secret key is "+" when it is on disk, or the serial number of
+  # the card holding it
+  { gpg -K --with-colons -- "$1"; gpg -k --with-colons -- "$1"; } 2>/dev/null \
+    | awk -F: '
+        /^(sec|ssb):/ {
+          if ($15 == "+") place[$5] = "on disk"
+          else if (length($15) == 32) place[$5] = "on YubiKey " substr($15, 21, 8)
+        }
+        /^pub:/ { master = $5 }
+        /^(pub|sub):/ && $12 ~ /e/ && $2 !~ /[erdin]/ {
+          print $6, $5, "of", master, "(" ($5 in place ? place[$5] : "private key not on this machine") ")"
+        }' \
+    | sort -rn | cut -d' ' -f2-
+}
+
+# Encrypts a file to selected encryption subkeys of a recipient.
+# Usage: gpg_encrypt <file> [key ID or email address]
+# Dependencies: gpg, gum, awk
+# Description: gpg alone encrypts only to the newest subkey, which may be on
+#              another YubiKey. All valid subkeys are preselected here. The
+#              recipient is KEYID by default. Writes <file>.gpg.
+gpg_encrypt() {
+  local COMMAND
+  for COMMAND in gpg gum awk; do
+    if [ -z "$(which "$COMMAND")" ]; then
+      echo "$COMMAND has not been installed"
+      return 1
+    fi
+  done
+
+  local FILE="$1" RECIPIENT="${2:-$KEYID}" SUBKEYS SELECTED ID
+  local -a RECIPIENTS=()
+  if [ ! -f "$FILE" ]; then
+    echo "Usage: gpg_encrypt <file> [key ID or email address]"
+    return 1
+  fi
+  if [ -z "$RECIPIENT" ]; then
+    echo "Set the KEYID env variable or specify a recipient."
+    return 1
+  fi
+
+  SUBKEYS=$(_gpg_list_encryption_subkeys "$RECIPIENT")
+  if [ -z "$SUBKEYS" ]; then
+    echo "No valid encryption subkey found for $RECIPIENT"
+    return 1
+  fi
+  SELECTED=$(gum choose --no-limit --selected "*" \
+    --header "Encrypt $FILE to these subkeys (any one of them can decrypt it)" <<< "$SUBKEYS") || return 1
+  if [ -z "$SELECTED" ]; then
+    echo "No subkey selected"
+    return 1
+  fi
+
+  while read -r ID _; do
+    # "!" makes gpg use this subkey instead of the newest one
+    RECIPIENTS+=(--recipient "$ID!")
+  done <<< "$SELECTED"
+  gpg "${RECIPIENTS[@]}" --encrypt -- "$FILE" || return 1
+  echo "Encrypted to:"
+  echo "$SELECTED"
+}
+
 # Lists subkeys created in the last 30 days as "<position> <key ID> <usage>",
 # where the position is the number to pass to "key" in "gpg --edit-key".
 # Usage: _gpg_list_new_subkeys <GNUPGHOME> [local]
