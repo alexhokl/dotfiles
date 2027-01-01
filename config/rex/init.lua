@@ -10,6 +10,7 @@ rex.bind("ctrl+cmd+h", "pane.move.left") -- swap with the pane on the left
 rex.bind("ctrl+cmd+l", "pane.move.right") -- swap with the pane on the right
 rex.bind("ctrl+cmd+k", "pane.move.up") -- swap with the pane above
 rex.bind("ctrl+cmd+j", "pane.move.down") -- swap with the pane below
+rex.bind("ctrl+cmd+t", "pane.move_to_tab") -- choose the tab to move the pane to
 
 -- General picker for shell scripts:
 --   rex do pick --args '{"title":..,"items":[..],"multiple":false}' --json
