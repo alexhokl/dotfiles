@@ -1,0 +1,100 @@
+#!/bin/bash
+
+# Runs dns-sd, which never exits by itself, for a number of seconds.
+# Usage: _dns_sd_for <seconds> <dns-sd arguments...>
+# Dependencies: dns-sd (macOS)
+function _dns_sd_for() {
+	local seconds="$1"
+	shift
+	# the subshell keeps job control messages out of an interactive shell
+	(
+		dns-sd "$@" &
+		pid=$!
+		sleep "$seconds"
+		kill "$pid"
+		wait "$pid"
+	) 2>/dev/null
+}
+
+# Checks that a network scanner can be found and used by Image Capture.
+# Usage: scanner_check [host or IP address]
+#        scanner_check
+#        scanner_check 192.168.1.28
+# Dependencies: dns-sd (macOS), curl, nc, ping
+# Description: Lists the scanners announced over Bonjour (_uscan._tcp), which
+#              is how Image Capture finds them, then checks that each one (or
+#              only the given host) replies to ping, has its printing and web
+#              ports open, and answers over eSCL (AirScan) with its model and
+#              state. Nothing is scanned. Returns 1 if no scanner is announced
+#              or a scanner does not answer over eSCL; ping and ports are
+#              informational.
+function scanner_check() {
+	if [ "$(uname)" != "Darwin" ]; then
+		echo "scanner_check supports macOS only"
+		return 1
+	fi
+
+	local names name host port url base xml model state
+	local hosts="$1"
+	local result=0
+
+	echo "Looking for scanners over Bonjour..."
+	names=$(_dns_sd_for 5 -B _uscan._tcp local. | awk '$2 == "Add"' | sed -E 's/.*_uscan\._tcp\. +//' | sort -u)
+	if [ -z "$names" ]; then
+		echo "  FAIL  no scanner is announced; Image Capture will not list any"
+		result=1
+	else
+		while IFS= read -r name; do
+			echo "  OK    $name"
+			if [ -z "$1" ]; then
+				host=$(_dns_sd_for 2 -L "$name" _uscan._tcp local. | sed -nE 's/.* can be reached at (.+)\.:[0-9]+ .*/\1/p' | head -n 1)
+				if [ -z "$host" ]; then
+					echo "  FAIL  address of $name cannot be resolved"
+					result=1
+				else
+					hosts+="${hosts:+$'\n'}$host"
+				fi
+			fi
+		done <<< "$names"
+	fi
+
+	while IFS= read -r host; do
+		[ -z "$host" ] && continue
+		echo "Checking $host..."
+
+		if ping -c 1 -t 2 "$host" > /dev/null 2>&1; then
+			echo "  OK    ping"
+		else
+			echo "  WARN  no reply to ping"
+		fi
+
+		for port in 80 443 631 9100; do
+			if nc -z -G 2 "$host" "$port" > /dev/null 2>&1; then
+				echo "  OK    port $port is open"
+			else
+				echo "  WARN  port $port is closed"
+			fi
+		done
+
+		base=""
+		for url in "http://$host/eSCL" "https://$host/eSCL"; do
+			# -k as printers use self-signed certificates; the content is checked
+			# as some web servers (e.g. routers) answer any path with a page
+			xml=$(curl -fsSk -m 8 "$url/ScannerCapabilities" 2>/dev/null)
+			if [[ "$xml" == *":ScannerCapabilities"* ]]; then
+				base="$url"
+				break
+			fi
+		done
+		if [ -z "$base" ]; then
+			echo "  FAIL  no answer from the scanning service (eSCL)"
+			result=1
+			continue
+		fi
+		model=$(sed -nE 's/.*<pwg:MakeAndModel>([^<]*)<.*/\1/p' <<< "$xml" | head -n 1)
+		state=$(curl -fsSk -m 8 "$base/ScannerStatus" 2>/dev/null | sed -nE 's/.*<pwg:State>([^<]*)<.*/\1/p' | head -n 1)
+		echo "  OK    scanning service: ${model:-unknown model}, state ${state:-unknown}"
+	done <<< "$hosts"
+
+	return "$result"
+}

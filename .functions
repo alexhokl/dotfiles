@@ -709,3 +709,4 @@ source ${HOME}/.functions_gpg
 source ${HOME}/.functions_step
 source ${HOME}/.functions_photos
 source ${HOME}/.functions_rex
+source ${HOME}/.functions_scanner
