@@ -1,0 +1,56 @@
+#!/bin/bash
+
+# Encrypts a file to selected age identities.
+# Usage: age_encrypt <file>
+# Dependencies: age, gum, awk
+# Description: Lists ~/Desktop/keys/age*.identity, all preselected. Encrypts to
+#              the recipient in the comments of each identity file, so no
+#              YubiKey is needed. Writes <file>.age.
+age_encrypt() {
+	local COMMAND
+	for COMMAND in age gum awk; do
+		if [ -z "$(which "$COMMAND")" ]; then
+			echo "$COMMAND has not been installed"
+			return 1
+		fi
+	done
+
+	local FILE="$1" KEYS_DIR="$HOME/Desktop/keys" IDENTITY RECIPIENT SELECTED NAME
+	local -a NAMES=() RECIPIENTS=()
+	if [ ! -f "$FILE" ]; then
+		echo "Usage: age_encrypt <file>"
+		return 1
+	fi
+
+	for IDENTITY in "$KEYS_DIR"/age*.identity; do
+		[ -f "$IDENTITY" ] && NAMES+=("$(basename "$IDENTITY")")
+	done
+	if [ "${#NAMES[@]}" -eq 0 ]; then
+		echo "No identity found in $KEYS_DIR"
+		return 1
+	fi
+	SELECTED=$(printf '%s\n' "${NAMES[@]}" | gum choose --no-limit --selected "*" \
+		--header "Encrypt $FILE to these identities (any one of them can decrypt it)") || return 1
+	if [ -z "$SELECTED" ]; then
+		echo "No identity selected"
+		return 1
+	fi
+
+	while IFS= read -r NAME; do
+		# "Recipient:" is written by age-plugin-yubikey, "public key:" by age-keygen
+		RECIPIENT=$(awk '/^#.*(Recipient|public key):/ { print $NF; exit }' "$KEYS_DIR/$NAME")
+		if [ -z "$RECIPIENT" ]; then
+			echo "No recipient found in $KEYS_DIR/$NAME"
+			return 1
+		fi
+		RECIPIENTS+=(--recipient "$RECIPIENT")
+	done <<< "$SELECTED"
+
+	# age overwrites an existing output file without asking
+	if [ -e "$FILE.age" ]; then
+		gum confirm "Overwrite $FILE.age?" || return 1
+	fi
+	age "${RECIPIENTS[@]}" --output "$FILE.age" -- "$FILE" || return 1
+	echo "Encrypted to $FILE.age for:"
+	echo "$SELECTED"
+}
