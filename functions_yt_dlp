@@ -36,7 +36,7 @@ function yt_audio() {
 		output_filename="${output_filename}.mp3"
 	fi
 
-	yt-dlp --extract-audio --audio-format mp3 "$link" -o "$output_filename"
+	yt-dlp --cookies-from-browser chrome:Default --extract-audio --audio-format mp3 "$link" -o "$output_filename"
 }
 
 function yt_video() {
@@ -65,7 +65,7 @@ function yt_video() {
 		link="${base}?v=${v_value}"
 	fi
 
-	title=$(yt-dlp --print title "$link" 2>/dev/null)
+	title=$(yt-dlp --cookies-from-browser chrome:Default --print title "$link" 2>/dev/null)
 	if [ -n "$title" ]; then
 		output_filename=$(gum input --header "Enter the output filename" --value="${title}.mp4")
 	else
@@ -80,5 +80,5 @@ function yt_video() {
 		output_filename="${output_filename}.mp4"
 	fi
 
-	yt-dlp -f "bestvideo+bestaudio/best" --merge-output-format mp4 "$link" -o "$output_filename"
+	yt-dlp --cookies-from-browser chrome:Default -f "bestvideo+bestaudio/best" --merge-output-format mp4 "$link" -o "$output_filename"
 }
